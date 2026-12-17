@@ -1,6 +1,7 @@
 // Синк фронта с воркером Buckru.
-// ШАГ 0: вставь домен воркера в API_BASE (Workers & Pages → buckru → URL в шапке).
-const API_BASE = 'buckru.viportbot.workers.dev';
+// Протокол добавляется автоматически — можно вставлять домен голой строкой.
+const RAW_API_BASE = 'buckru.viportbot.workers.dev';
+const API_BASE = RAW_API_BASE.startsWith('http') ? RAW_API_BASE : 'https://' + RAW_API_BASE;
 
 const META = 'buckru_v3_sync';
 
@@ -13,7 +14,6 @@ export interface SyncHooks {
 let hooks: SyncHooks | null = null;
 let dirty = false;
 let timer: number | null = null;
-let failedNotified = false;
 
 const initData = () => (window as any)?.Telegram?.WebApp?.initData || '';
 const meta = (): { updated_at: string } | null => {
@@ -24,42 +24,45 @@ const hasData = (p: any) => !!(p && ((p.accounts || []).length || (p.events || [
 
 async function api(path: string, opts: RequestInit = {}) {
   const id = initData();
-  if (!id) throw new Error('no-initdata'); // в обычном браузере синк выключен намеренно
-  return fetch(API_BASE + path, {
+  if (!id) throw new Error('no-initdata (не внутри Telegram Mini App)');
+  const url = API_BASE + path;
+  const r = await fetch(url, {
     ...opts,
     headers: { 'Content-Type': 'application/json', Authorization: 'tma ' + id, ...(opts.headers || {}) },
   });
+  return r;
 }
 
-// Отправка локального снапшота на сервер.
 export async function pushNow(): Promise<boolean> {
   if (!hooks) return false;
   try {
     const r = await api('/api/snapshot', { method: 'PUT', body: JSON.stringify({ snapshot: hooks.getPayload() }) });
-    if (!r.ok) throw new Error('http ' + r.status);
+    if (!r.ok) {
+      const text = await r.text().catch(() => '');
+      console.warn('[buckru] push failed', r.status, text);
+      return false;
+    }
     const j = await r.json();
     saveMeta(j.updated_at);
     dirty = false;
-    failedNotified = false;
     return true;
-  } catch {
-    if (!failedNotified && hooks) { hooks.notifyOffline('Синк недоступен — повторю при сети'); failedNotified = true; }
+  } catch (e) {
+    console.warn('[buckru] push error', e);
     return false;
   }
 }
 
-// Загрузка с сервера. Правило: чей updated_at новее, тот и прав.
 export async function pullNow(): Promise<void> {
   if (!hooks) return;
   let r: Response;
-  try { r = await api('/api/snapshot'); } catch { return; }
+  try { r = await api('/api/snapshot'); } catch (e) { console.warn('[buckru] pull fetch error', e); return; }
   if (r.status === 404) {
-    // на сервере пусто: если локально есть данные — заливаем их
     if (hasData(hooks.getPayload())) await pushNow();
     return;
   }
   if (!r.ok) {
-    if (!failedNotified && hooks) { hooks.notifyOffline('Синк недоступен — повтор при сети'); failedNotified = true; }
+    const text = await r.text().catch(() => '');
+    console.warn('[buckru] pull failed', r.status, text);
     return;
   }
   const j = await r.json();
@@ -68,13 +71,11 @@ export async function pullNow(): Promise<void> {
   if (srvTs && srvTs > localTs) {
     hooks.apply(j.snapshot, srvTs);
     saveMeta(srvTs);
-    failedNotified = false;
   } else if (localTs > srvTs) {
     await pushNow();
   }
 }
 
-// Вызывается стором после каждой мутации: дебаунс 0.9 c и push.
 export function markDirty() {
   dirty = true;
   if (!initData() || !navigator.onLine) return;
@@ -82,10 +83,12 @@ export function markDirty() {
   timer = window.setTimeout(() => { timer = null; pushNow(); }, 900);
 }
 
-// Старт синка: pull при загрузке, при возврате в аппу, при появлении сети.
+// ВАЖНО: вызывать после initTelegramViewport() и WebApp.ready() — см. main.tsx.
 export function initSync(h: SyncHooks) {
   hooks = h;
-  if (!initData()) return; // браузер без Telegram = локальный режим, D1 не трогаем
+  const id = initData();
+  if (!id) { console.info('[buckru] синк выключен: нет initData (не Telegram Mini App)'); return; }
+  console.info('[buckru] синк включён →', API_BASE);
   window.setTimeout(() => { pullNow(); }, 0);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullNow(); });
   window.addEventListener('online', () => { pullNow().then(() => { if (dirty) pushNow(); }); });
