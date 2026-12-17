@@ -2,14 +2,17 @@ name = "buckru"
 main = "worker/index.ts"
 compatibility_date = "2026-12-01"
 
-[assets]
-directory = "./dist"
+[triggers]
+crons = ["*/15 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "buckru"
-database_id = "REPLACE_AFTER_wrangler_d1_create"
-migrations_dir = "migrations"
+database_id = "REPLACE_WITH_D1_ID"
 
-[triggers]
-crons = ["0 * * * *", "0 6 * * *"]
+[[kv_namespaces]]
+binding = "KV"
+id = "REPLACE_WITH_KV_ID"
+
+[vars]
+APP_URL = "https://fi1more.github.io/buckru_bot/"
