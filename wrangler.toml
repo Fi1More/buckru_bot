@@ -8,11 +8,11 @@ crons = ["*/15 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "buckru"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "e501e988-edc7-4799-952c-137d5d969e57"
 
 [[kv_namespaces]]
 binding = "KV"
-id = "REPLACE_WITH_KV_ID"
+id = "39ce5454d32e4d61b43f9d3aa356b454"
 
 [vars]
 APP_URL = "https://fi1more.github.io/buckru_bot/"
