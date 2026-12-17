@@ -3,6 +3,7 @@ import type { State, Draft, EventItem, Currency, AccountType } from './types';
 import { seed } from './lib/demoData';
 import { TODAY, addD, ensure, regenFuture, effect, conv, acc } from './lib/finance';
 import { playCoin, haptic } from './lib/feedback';
+import { initSync, markDirty } from './lib/api'; // СИНК
 
 // v3: пустой старт. Старые ключи (с демо-данными) удаляем навсегда.
 const LS = 'buckru_v3';
@@ -17,9 +18,6 @@ function persistable(S: State) {
   return { settings, accounts, cats, sch, events, debts, rates, rateUp, hist, queue, ui };
 }
 
-// seed() даёт только скелет: справочник категорий, курсы, настройки, ui.
-// Все пользовательские массивы обнуляем — никаких предустановленных счетов.
-// Конверты и подушка = 0 до ввода пользователя (HANDOFF).
 function fresh(): State {
   const s = seed();
   s.accounts = [];
@@ -61,6 +59,7 @@ export function update(fn: (s: State) => void, undoable = false) {
   fn(state);
   state = { ...state };
   persist(); notify();
+  markDirty(); // СИНК: каждая мутация уезжает на сервер (дебаунс внутри)
 }
 
 export function toast(msg: string, undo = false) {
@@ -191,7 +190,7 @@ export function debtRepay(id: string, cents: number) {
   if (!requireAccount()) return;
   update(s => {
     const debt = s.debts.find(x => x.id === id); if (!debt) return;
-    const amt = Math.min(cents, debt.rem); if (amt <= 0) return; // в валюте долга
+    const amt = Math.min(cents, debt.rem); if (amt <= 0) return;
     const accs = s.accounts.filter(a => !a.arch && a.type !== 'goal');
     const a = accs.find(x => x.cur === debt.cur) || accs[0];
     if (!a) return;
@@ -227,7 +226,6 @@ export function goalDep(id: string, cents: number) {
 
 export function rateSet(cur: Currency, val: number) { update(s => { s.rates[cur] = val; s.rateUp = TODAY; }, true); haptic('select'); toast('Курс обновлён', true); }
 
-// Реальные курсы НБ РБ, а не рандом. RUB приходит за 100 рублей — делим на scale.
 export async function rateRefresh() {
   try {
     const r = await fetch('https://api.nbrb.by/exrates/rates?periodicity=0');
@@ -246,21 +244,21 @@ export async function rateRefresh() {
   }
 }
 
-// «Сброс» очищает всё до пустого старта (демо — отдельной кнопкой).
 export function reset() {
   try { localStorage.removeItem(LS); } catch {}
   undoSnap = null;
   state = fresh();
   persist(); notify();
+  markDirty(); // СИНК: очистка тоже уезжает на сервер
   toast('Все данные очищены');
 }
 
-// Демо-сценарий из SPEC: показывает кассовый разрыв до зарплаты.
 export function loadDemo() {
   const d = seed();
-  d.settings.buffer = 150000; // подушка 1500 Br: минимум прогноза (~1137 Br) ниже неё
+  d.settings.buffer = 150000;
   state = { ...d, tab: 'home', sheets: [], toasts: [], settings: { ...d.settings } };
   persist(); notify();
+  markDirty(); // СИНК
   toast('Демо-данные загружены');
 }
 
@@ -269,7 +267,6 @@ export interface OnboardItem { name: string; amt: number; cur: Currency; day: nu
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 
-// Подбор категории по названию для мастера настройки (пользователь может поменять позже).
 function catForDraft(s: State, kind: 'inc' | 'pay', name: string): string {
   const n = name.toLowerCase();
   if (kind === 'inc') {
@@ -300,7 +297,6 @@ function catForDraft(s: State, kind: 'inc' | 'pay', name: string): string {
   return exp.find(c => c.name === 'Прочее')?.id || exp[0]?.id || 'c19';
 }
 
-// Завершение онбординг-визарда: счета → доходы по расписанию → платежи по расписанию.
 export function finishOnboard(accs: OnboardAccount[], incomes: OnboardItem[], pays: OnboardItem[]) {
   update(s => {
     const map: Record<string, string> = {};
@@ -348,4 +344,17 @@ if (typeof window !== 'undefined') {
   const wake = () => { state = { ...state }; notify(); };
   window.addEventListener('online', wake);
   window.addEventListener('offline', wake);
+}
+
+// СИНК: подключаем мост фронт ↔ воркер. Сервер прав, если его updated_at новее.
+if (typeof window !== 'undefined') {
+  initSync({
+    getPayload: () => persistable(state),
+    apply: (snap, ts) => {
+      state = { ...state, ...snap, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
+      ensure(state, TODAY, addD(TODAY, 150));
+      persist(); notify();
+    },
+    notifyOffline: (m) => toast(m),
+  });
 }
