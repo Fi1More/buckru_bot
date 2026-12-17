@@ -151,7 +151,7 @@ function GoalsSheet({ S }: { S: State }) {
     <><Head t="Копилки" />
       {gs.map(g => { const p = Math.min(100, Math.round(g.bal / (g.target || 1) * 100)); return (
         <div className="card" key={g.id} style={{ marginBottom: 10, cursor: 'pointer' }} onClick={() => pushSheet('goal', { id: g.id })}>
-          <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(g.bal, g.cur, S.settings.privacy)} / {money(g.target, g.cur, S.settings.privacy)}</div></div>{p >= 100 ? <span className="pill grn">готово 🎉</span> : <div className="black" style={{ color: 'var(--vio)' }}>{p}%</div>}</div>
+          <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(g.bal, g.cur, S.settings.privacy)} / {money(g.target || 0, g.cur, S.settings.privacy)}</div></div>{p >= 100 ? <span className="pill grn">готово 🎉</span> : <div className="black" style={{ color: 'var(--vio)' }}>{p}%</div>}</div>
           <div className="prog" style={{ marginTop: 10 }}><i style={{ width: p + '%' }} /></div>
         </div>); })}
       <button className="btn pri" onClick={() => pushSheet('accForm', { id: null, forceType: 'goal' })}>+ Новая копилка</button>
@@ -170,7 +170,7 @@ function GoalSheet({ S, data }: { S: State; data: any }) {
         <div className="black" style={{ fontSize: 32, color: 'var(--vio)', marginTop: 6 }}>{money(g.bal, g.cur, S.settings.privacy)}</div>
         <div style={{ margin: '8px 0' }}><span className={'pill ' + (done ? 'grn' : 'pur')} style={{ fontSize: 13, padding: '6px 16px' }}>{done ? 'Цель взята! 🎉' : 'В процессе · ' + Math.round(p) + '%'}</span></div>
         <div className="mile">{[25,50,75,100].map(m => <div key={m} className={'m' + (p >= m ? ' on' : '')}>{p >= m ? '✓' : '🔒'}</div>)}</div>
-        <div className="sm mut b">{done ? 'Можно тратить на отпуск.' : 'Цель: ' + money(g.target, g.cur, S.settings.privacy) + ' · осталось ' + money(Math.max(0, (g.target || 0) - g.bal), g.cur, S.settings.privacy)}</div>
+        <div className="sm mut b">{done ? 'Можно тратить на отпуск.' : 'Цель: ' + money(g.target || 0, g.cur, S.settings.privacy) + ' · осталось ' + money(Math.max(0, (g.target || 0) - g.bal), g.cur, S.settings.privacy)}</div>
         <div className="prog" style={{ marginTop: 12 }}><i style={{ width: p + '%' }} /></div>
       </div>
       <button className="btn pri" style={{ marginTop: 12 }} onClick={() => pushSheet('keypad', { title: 'Закинуть в «' + g.name + '»', cb: (c: number) => goalDep(g.id, c) })}>💸 Закинуть</button>
