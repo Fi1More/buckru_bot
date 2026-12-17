@@ -1,0 +1,23 @@
+/* Safe area Telegram Mini App. Грузится ПОСЛЕ index.css и перебивает env()-отступы. */
+:root{
+  --tg-safe-top:env(safe-area-inset-top,0px);
+  --tg-safe-bottom:env(safe-area-inset-bottom,0px);
+  --tg-safe-left:env(safe-area-inset-left,0px);
+  --tg-safe-right:env(safe-area-inset-right,0px);
+}
+/* Шапка: ниже нативных кнопок Telegram («Закрыть», меню) */
+header#top{
+  padding-top:calc(var(--tg-safe-top) + 12px);
+  padding-left:calc(var(--tg-safe-left) + 16px);
+  padding-right:calc(var(--tg-safe-right) + 16px);
+}
+/* Таббар: home indicator / нижняя зона Telegram */
+.tabbar{
+  height:calc(var(--tabh) + var(--tg-safe-bottom));
+  padding-bottom:var(--tg-safe-bottom);
+}
+/* Контент и тосты не прячутся под выросшим таббаром */
+main#main{padding-bottom:calc(var(--tabh) + var(--tg-safe-bottom) + 26px)}
+#toastRoot{bottom:calc(var(--tabh) + var(--tg-safe-bottom) + 16px)}
+/* Шторки */
+.sheet{padding-bottom:calc(var(--tg-safe-bottom) + 20px)}
