@@ -1,7 +1,7 @@
 import type { Env, Snap } from './types';
 import { minskParts, addDays, todayMinsk } from './types';
 import { readSnap } from './app';
-import { drainPushQueue, queuePush, sendDue } from './telegram';
+import { drainPushQueue, queuePush } from './telegram';
 
 async function refreshRates(env: Env) {
   try {
