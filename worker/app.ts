@@ -10,36 +10,53 @@ const CORS: Record<string, string> = {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...CORS } });
 
-/* ---------- initData HMAC (Web Crypto, без зависимостей) ---------- */
+/* ---------- initData HMAC (Web Crypto, без зависимостей) ----------
+   ВАЖНО: Telegram подписывает СыРУЮ query-строку (percent-encoded).
+   Декодировать значения до подсчёта HMAC нельзя — подпись не сойдётся. */
 export async function validateInitData(initData: string, botToken: string): Promise<number | null> {
   try {
-    const params = new URLSearchParams(initData);
-    const hash = params.get('hash');
-    if (!hash) return null;
-    params.delete('hash');
-    params.delete('signature');
-    const check = Array.from(params.entries())
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-      .map(([k, v]) => `${k}=${v}`).join('\n');
+    if (!initData) return null;
+    const pairs: string[] = [];
+    let hash = '';
+    for (const p of initData.split('&')) {
+      if (!p) continue;
+      if (p.startsWith('hash=')) { hash = p.slice(5); continue; }
+      if (p.startsWith('signature=')) continue;
+      pairs.push(p);
+    }
+    if (!hash) { console.warn('[buckru auth] no hash in initData'); return null; }
+    pairs.sort((a, b) => {
+      const ka = a.slice(0, a.indexOf('='));
+      const kb = b.slice(0, b.indexOf('='));
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+    const check = pairs.join('\n');
     const enc = new TextEncoder();
     const mk = await crypto.subtle.importKey('raw', enc.encode('WebAppData'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const secret = await crypto.subtle.sign('HMAC', mk, enc.encode(botToken));
     const sk = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const sig = await crypto.subtle.sign('HMAC', sk, enc.encode(check));
     const hex = Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
-    if (hex !== hash) return null;
-    const authDate = Number(params.get('auth_date') || 0);
-    if (!authDate || Date.now() / 1000 - authDate > 86400) return null;
-    const user = JSON.parse(params.get('user') || '{}');
+    if (hex !== hash) { console.warn('[buckru auth] HMAC mismatch'); return null; }
+    const authRaw = pairs.find(p => p.startsWith('auth_date='));
+    const authDate = Number(authRaw ? authRaw.slice('auth_date='.length) : 0);
+    if (!authDate || Date.now() / 1000 - authDate > 86400) { console.warn('[buckru auth] auth_date too old'); return null; }
+    const userRaw = pairs.find(p => p.startsWith('user='));
+    if (!userRaw) { console.warn('[buckru auth] no user in initData'); return null; }
+    const user = JSON.parse(decodeURIComponent(userRaw.slice('user='.length)));
     return Number(user.id) || null;
-  } catch { return null; }
+  } catch (e) {
+    console.warn('[buckru auth] parse error', e);
+    return null;
+  }
 }
+
 async function auth(req: Request, env: Env): Promise<number | null> {
   const h = req.headers.get('Authorization') || '';
   const raw = h.startsWith('tma ') ? h.slice(4) : (req.headers.get('X-Init-Data') || '');
   if (!raw) { console.warn('[buckru auth] no initData in headers'); return null; }
   const uid = await validateInitData(raw, env.BOT_TOKEN);
-  if (!uid) { console.warn('[buckru auth] HMAC failed or auth_date too old'); return null; }
+  if (!uid) return null;
   return uid;
 }
 
