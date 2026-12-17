@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-bg text-ink font-sans antialiased;
+  margin: 0;
+}
+
+/* Мобильный контейнер по центру; на десктопе — mesh-фон */
+.app-shell {
+  min-height: 100dvh;
+  display: flex;
+  justify-content: center;
+}
+@media (min-width: 431px) {
+  .app-shell {
+    background-image: radial-gradient(at 20% 20%, #4c1d95 0px, transparent 55%),
+      radial-gradient(at 80% 10%, #6d28d9 0px, transparent 50%),
+      radial-gradient(at 70% 80%, #701a75 0px, transparent 55%),
+      radial-gradient(at 10% 90%, #312e81 0px, transparent 50%), #1e1b4b;
+    padding: 24px 0;
+  }
+  .app-frame {
+    width: 430px;
+    border-radius: 28px;
+    overflow: hidden;
+    box-shadow: 0 24px 80px -16px rgba(0, 0, 0, 0.6);
+    min-height: calc(100dvh - 48px);
+  }
+}
+@media (max-width: 430px) {
+  .app-frame {
+    width: 100%;
+    min-height: 100dvh;
+  }
+}
+
+.app-frame {
+  background: theme('colors.bg');
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Кастомный фиолетовый скроллбар */
+.buckly-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.buckly-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.buckly-scroll::-webkit-scrollbar-thumb {
+  background: #c4b5fd;
+  border-radius: 999px;
+}
+.buckly-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #c4b5fd transparent;
+}
+
+/* Стаггеренные entrance-анимации карточек */
+.stagger > * {
+  animation: riseIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.stagger > *:nth-child(1) { animation-delay: 0.02s; }
+.stagger > *:nth-child(2) { animation-delay: 0.08s; }
+.stagger > *:nth-child(3) { animation-delay: 0.14s; }
+.stagger > *:nth-child(4) { animation-delay: 0.2s; }
+.stagger > *:nth-child(5) { animation-delay: 0.26s; }
+.stagger > *:nth-child(6) { animation-delay: 0.32s; }
+.stagger > *:nth-child(7) { animation-delay: 0.38s; }
+.stagger > *:nth-child(8) { animation-delay: 0.44s; }
+
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.card {
+  @apply bg-surface rounded-card shadow-card p-4;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
