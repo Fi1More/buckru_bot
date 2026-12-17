@@ -345,3 +345,10 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', wake);
   window.addEventListener('offline', wake);
 }
+if (typeof window !== 'undefined') {
+  (window as any).__buckru_apply = (snap: any) => {
+    state = { ...state, ...snap, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
+    ensure(state, TODAY, addD(TODAY, 150));
+    persist(); notify();
+  };
+}
