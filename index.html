@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#7C3AED">
-<title>Buckly — дожить до зарплаты</title>
+<title>Buckru — дожить до зарплаты</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800;900&display=swap" rel="stylesheet">
@@ -16,20 +16,20 @@
 <body>
 <div id="root"></div>
 <script>
-window.__BUCKLY_BOOTED = false;
+window.__BUCKRU_BOOTED = false;
 window.__diag = { errors: [] };
 window.__diagPaint = function (title) {
   if (document.getElementById('bootdiag')) return;
   var res = [];
   try { res = performance.getEntriesByType('resource').map(function (r) { return (r.responseStatus || '???') + ' ' + r.name; }); } catch (e) {}
   var d = document.createElement('div'); d.id = 'bootdiag';
-  d.innerHTML = '<b>BUCKLY BOOT DIAG</b>\n' + title + '\n\nURL: ' + location.href + '\nBASE: ' + document.baseURI + '\nUA: ' + navigator.userAgent + '\n\nERRORS:\n' + (window.__diag.errors.join('\n') || '(none)') + '\n\nRESOURCES (status url):\n' + (res.join('\n') || '(none)');
+  d.innerHTML = '<b>BUCKRU BOOT DIAG</b>\n' + title + '\n\nURL: ' + location.href + '\nBASE: ' + document.baseURI + '\nUA: ' + navigator.userAgent + '\n\nERRORS:\n' + (window.__diag.errors.join('\n') || '(none)') + '\n\nRESOURCES (status url):\n' + (res.join('\n') || '(none)');
   document.body.appendChild(d);
 };
 window.addEventListener('error', function (e) { window.__diag.errors.push((e.message || 'error') + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); });
 window.addEventListener('unhandledrejection', function (e) { window.__diag.errors.push('promise: ' + (e.reason && e.reason.message || e.reason)); });
 setTimeout(function () {
-  if (!window.__BUCKLY_BOOTED || window.__diag.errors.length) window.__diagPaint('React не смонтировался / упал. Ниже: 404 у ассетов = base path; 200 + текст ошибки = падает JS.');
+  if (!window.__BUCKRU_BOOTED || window.__diag.errors.length) window.__diagPaint('React не смонтировался / упал. Ниже: 404 у ассетов = base path; 200 + текст ошибки = падает JS.');
 }, 4000);
 </script>
 <script type="module" src="/src/main.tsx"></script>
