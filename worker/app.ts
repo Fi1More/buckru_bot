@@ -81,31 +81,225 @@ export async function readSnap(env: Env, uid: number): Promise<{ snap: Snap; upd
 }
 const KIND_TO_DB: Record<string, string> = { pay: 'payment', inc: 'income', exp: 'oneoff_exp', income: 'oneoff_inc', trf: 'transfer', debt: 'debt_repay', debtin: 'debt_repay', repay: 'debt_repay' };
 const CUR_OK = (c: string) => (c === 'USD' || c === 'RUB' ? c : 'BYN');
-export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<string> {
+
+export async function writeSnap(
+  env: Env,
+  uid: number,
+  snap: Snap
+): Promise<string> {
   const now = new Date().toISOString();
   const st: SqlStmt[] = [];
-  st.push(env.DB.prepare(`INSERT INTO snapshots (user_id,json,updated_at) VALUES (?1,?2,?3) ON CONFLICT(user_id) DO UPDATE SET json=?2, updated_at=?3`).bind(uid, JSON.stringify(snap), now));
-  st.push(env.DB.prepare('DELETE FROM accounts WHERE user_id=?1').bind(uid));
-  for (const a of snap.accounts || []) st.push(env.DB.prepare(`INSERT INTO accounts (id,user_id,name,icon,currency,type,balance,target,archived) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`).bind(a.id, uid, a.name || 'Счёт', a.icon || '💳', CUR_OK(a.cur), a.type || 'card', Math.round(a.bal || 0), a.target ?? null, a.arch ? 1 : 0));
-  st.push(env.DB.prepare('DELETE FROM categories WHERE user_id=?1').bind(uid));
-  for (const c of snap.cats || []) st.push(env.DB.prepare(`INSERT INTO categories (id,user_id,name,icon,kind,color,envelope_monthly,archived) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)`).bind(c.id, uid, c.name || 'Категория', c.icon || '🗂️', c.kind === 'inc' ? 'income' : 'expense', c.color || '#7C3AED', Math.round(c.env || 0), c.arch ? 1 : 0));
-  st.push(env.DB.prepare('DELETE FROM schedules WHERE user_id=?1').bind(uid));
+
+  // 1. Обновляем JSON-снимок.
+  st.push(
+    env.DB.prepare(`
+      INSERT INTO snapshots (user_id, json, updated_at)
+      VALUES (?1, ?2, ?3)
+      ON CONFLICT(user_id) DO UPDATE
+      SET json = ?2, updated_at = ?3
+    `).bind(uid, JSON.stringify(snap), now)
+  );
+
+  // 2. Удаляем дочерние записи ПЕРЕД родительскими.
+  // Иначе SQLite блокирует удаление из-за FOREIGN KEY.
+
+  st.push(
+    env.DB.prepare('DELETE FROM events WHERE user_id = ?1').bind(uid)
+  );
+
+  st.push(
+    env.DB.prepare('DELETE FROM schedules WHERE user_id = ?1').bind(uid)
+  );
+
+  st.push(
+    env.DB.prepare('DELETE FROM debts WHERE user_id = ?1').bind(uid)
+  );
+
+  st.push(
+    env.DB.prepare('DELETE FROM accounts WHERE user_id = ?1').bind(uid)
+  );
+
+  st.push(
+    env.DB.prepare('DELETE FROM categories WHERE user_id = ?1').bind(uid)
+  );
+
+  // 3. Сначала создаём родительские записи.
+
+  // Счета
+  for (const a of snap.accounts || []) {
+    st.push(
+      env.DB.prepare(`
+        INSERT INTO accounts
+        (id, user_id, name, icon, currency, type, balance, target, archived)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+      `).bind(
+        a.id,
+        uid,
+        a.name || 'Счёт',
+        a.icon || '💳',
+        CUR_OK(a.cur),
+        a.type || 'card',
+        Math.round(a.bal || 0),
+        a.target ?? null,
+        a.arch ? 1 : 0
+      )
+    );
+  }
+
+  // Категории
+  for (const c of snap.cats || []) {
+    st.push(
+      env.DB.prepare(`
+        INSERT INTO categories
+        (id, user_id, name, icon, kind, color, envelope_monthly, archived)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+      `).bind(
+        c.id,
+        uid,
+        c.name || 'Категория',
+        c.icon || '🗂️',
+        c.kind === 'inc' ? 'income' : 'expense',
+        c.color || '#7C3AED',
+        Math.round(c.env || 0),
+        c.arch ? 1 : 0
+      )
+    );
+  }
+
+  // Долги
+  for (const d of snap.debts || []) {
+    st.push(
+      env.DB.prepare(`
+        INSERT INTO debts
+        (id, user_id, direction, person, amount, remaining, currency, due_date, note)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+      `).bind(
+        d.id,
+        uid,
+        d.dir === 'owed' ? 'owed' : 'owe',
+        d.person || '',
+        Math.round(d.amt || 0),
+        Math.round(d.rem || 0),
+        CUR_OK(d.cur),
+        d.due || null,
+        d.note || ''
+      )
+    );
+  }
+
+  // 4. Теперь расписания: счета и категории уже существуют.
   for (const s of snap.sch || []) {
     const rr = s.rr || {};
-    const rrule = rr.t === 'o' ? { t: 'once', date: rr.d } : rr.t === 'y' ? { t: 'yearly', month: (rr.m || 0) + 1, day: rr.d } : rr.t === 'n' ? { t: 'everyN', n: rr.n, anchor: rr.a } : { t: 'monthly', day: rr.d };
-    st.push(env.DB.prepare(`INSERT INTO schedules (id,user_id,kind,name,category_id,account_id,amount,currency,rrule,paused) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`).bind(s.id, uid, s.kind === 'inc' ? 'income' : 'payment', s.name || '', s.cat || null, s.acc || null, Math.round(s.amt || 0), CUR_OK(s.cur), JSON.stringify(rrule), s.paused ? 1 : 0));
+
+    const rrule =
+      rr.t === 'o'
+        ? { t: 'once', date: rr.d }
+        : rr.t === 'y'
+          ? { t: 'yearly', month: (rr.m || 0) + 1, day: rr.d }
+          : rr.t === 'n'
+            ? { t: 'everyN', n: rr.n, anchor: rr.a }
+            : { t: 'monthly', day: rr.d };
+
+    st.push(
+      env.DB.prepare(`
+        INSERT INTO schedules
+        (id, user_id, kind, name, category_id, account_id, amount, currency, rrule, paused)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+      `).bind(
+        s.id,
+        uid,
+        s.kind === 'inc' ? 'income' : 'payment',
+        s.name || '',
+        s.cat || null,
+        s.acc || null,
+        Math.round(s.amt || 0),
+        CUR_OK(s.cur),
+        JSON.stringify(rrule),
+        s.paused ? 1 : 0
+      )
+    );
   }
-  st.push(env.DB.prepare('DELETE FROM events WHERE user_id=?1').bind(uid));
-  for (const e of snap.events || []) st.push(env.DB.prepare(`INSERT INTO events (id,user_id,schedule_id,kind,name,category_id,account_id,to_account_id,amount,currency,date,status,paid_at,debt_id,note,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)`).bind(e.id, uid, e.sch || null, KIND_TO_DB[e.kind] || 'oneoff_exp', e.name || '', e.cat || null, e.acc || null, e.to || null, Math.round(e.amt || 0), CUR_OK(e.cur), e.date, e.status || 'pending', e.paidAt || null, e.debt || null, e.note || '', now));
-  st.push(env.DB.prepare('DELETE FROM debts WHERE user_id=?1').bind(uid));
-  for (const d of snap.debts || []) st.push(env.DB.prepare(`INSERT INTO debts (id,user_id,direction,person,amount,remaining,currency,due_date,note) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`).bind(d.id, uid, d.dir === 'owed' ? 'owed' : 'owe', d.person || '', Math.round(d.amt || 0), Math.round(d.rem || 0), CUR_OK(d.cur), d.due || null, d.note || ''));
+
+  // 5. События: все связанные записи уже существуют.
+  for (const e of snap.events || []) {
+    st.push(
+      env.DB.prepare(`
+        INSERT INTO events
+        (id, user_id, schedule_id, kind, name, category_id,
+         account_id, to_account_id, amount, currency, date,
+         status, paid_at, debt_id, note, updated_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+      `).bind(
+        e.id,
+        uid,
+        e.sch || null,
+        KIND_TO_DB[e.kind] || 'oneoff_exp',
+        e.name || '',
+        e.cat || null,
+        e.acc || null,
+        e.to || null,
+        Math.round(e.amt || 0),
+        CUR_OK(e.cur),
+        e.date,
+        e.status || 'pending',
+        e.paidAt || null,
+        e.debt || null,
+        e.note || '',
+        now
+      )
+    );
+  }
+
+  // 6. Настройки пользователя.
   const s = snap.settings || {};
-  st.push(env.DB.prepare(`INSERT INTO settings (user_id,base_currency,push_time,early_reminder,payments_view,safety_buffer,privacy,sound,mc_spread) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(user_id) DO UPDATE SET base_currency=?2,push_time=?3,early_reminder=?4,payments_view=?5,safety_buffer=?6,privacy=?7,sound=?8,mc_spread=?9`).bind(uid, CUR_OK(s.base || 'BYN'), s.push_time || '09:00', s.early ? 1 : 0, s.view === 'calendar' ? 'calendar' : 'list', Math.round(s.buffer || 0), s.privacy ? 1 : 0, s.sound === false ? 0 : 1, Math.round(s.spread || 20)));
+
+  st.push(
+    env.DB.prepare(`
+      INSERT INTO settings
+      (user_id, base_currency, push_time, early_reminder,
+       payments_view, safety_buffer, privacy, sound, mc_spread)
+      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+      ON CONFLICT(user_id) DO UPDATE SET
+        base_currency=?2,
+        push_time=?3,
+        early_reminder=?4,
+        payments_view=?5,
+        safety_buffer=?6,
+        privacy=?7,
+        sound=?8,
+        mc_spread=?9
+    `).bind(
+      uid,
+      CUR_OK(s.base || 'BYN'),
+      s.push_time || '09:00',
+      s.early ? 1 : 0,
+      s.view === 'calendar' ? 'calendar' : 'list',
+      Math.round(s.buffer || 0),
+      s.privacy ? 1 : 0,
+      s.sound === false ? 0 : 1,
+      Math.round(s.spread || 20)
+    )
+  );
+
+  // 7. Курсы валют.
   for (const cur of ['USD', 'RUB'] as const) {
     const r = Number((snap.rates || {})[cur]);
-    if (r > 0) st.push(env.DB.prepare(`INSERT INTO rates (currency,rate_to_byn,updated_at) VALUES (?1,?2,?3) ON CONFLICT(currency) DO UPDATE SET rate_to_byn=?2, updated_at=?3`).bind(cur, r, now));
+
+    if (r > 0) {
+      st.push(
+        env.DB.prepare(`
+          INSERT INTO rates (currency, rate_to_byn, updated_at)
+          VALUES (?1,?2,?3)
+          ON CONFLICT(currency) DO UPDATE
+          SET rate_to_byn=?2, updated_at=?3
+        `).bind(cur, r, now)
+      );
+    }
   }
+
+  // D1 batch выполняет пакет атомарно.
   await env.DB.batch(st);
+
   return now;
 }
 export function applyEvent(snap: Snap, e: Snap, dir: number) {
