@@ -10,14 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with:
+          node-version: 22
+      
       - name: Gate on secrets
         id: gate
         env:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -z "$TOKEN" ]; then echo "ok=false" >> "$GITHUB_OUTPUT"; echo "No CF token — skip worker deploy"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -z "$TOKEN" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No CLOUDFLARE_API_TOKEN — skip worker deploy"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      
       - name: Apply D1 migrations
         if: steps.gate.outputs.ok == 'true'
         uses: cloudflare/wrangler-action@v3
@@ -25,6 +34,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: d1 migrations apply buckru --remote
+        continue-on-error: false
+      
       - name: Deploy worker
         if: steps.gate.outputs.ok == 'true'
         uses: cloudflare/wrangler-action@v3
