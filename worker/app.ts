@@ -1,6 +1,6 @@
-import type { Env, Ctx, Snap, SqlStmt } from './types';
-import { todayMinsk, money } from './types';
-import { handleUpdate, tg } from './telegram';
+import type { Env, Ctx, Snap, SqlStmt, TgUpdate } from './types';
+import { todayMinsk } from './types';
+import { handleUpdate } from './telegram';
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -155,7 +155,7 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
   if (p === '/api/telegram/webhook' && req.method === 'POST') {
     const secret = req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
     if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return json({ ok: false }, 403);
-    const update = await req.json().catch(() => null);
+    const update = (await req.json().catch(() => null)) as TgUpdate | null;
     if (update) ctx.waitUntil(handleUpdate(env, update));
     return json({ ok: true });
   }
@@ -170,7 +170,7 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
       return cur ? json({ snapshot: cur.snap, updated_at: cur.updated_at }) : json({ empty: true }, 404);
     }
     if (p === '/api/snapshot' && req.method === 'PUT') {
-      const body = await req.json().catch(() => null);
+      const body = (await req.json().catch(() => null)) as { snapshot?: Snap } | null;
       if (!body || !body.snapshot) return json({ error: 'bad body' }, 400);
       const updated_at = await writeSnap(env, uid, body.snapshot);
       return json({ ok: true, updated_at });
