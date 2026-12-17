@@ -7,8 +7,8 @@ crons = ["*/15 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "buckru"
-database_id = "e501e988-edc7-4799-952c-137d5d969e57"
+database_name = "buckru"       # точное имя из таблицы
+database_id = "e501e988-edc7-4799-952c-137d5d969e57"           # UUID из таблицы
 
 [[kv_namespaces]]
 binding = "KV"
