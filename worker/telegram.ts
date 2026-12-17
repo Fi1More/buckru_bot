@@ -1,5 +1,5 @@
 import type { Env, Snap, TgUpdate } from './types';
-import { todayMinsk, addDays, minskParts, money } from './types';
+import { addDays, minskParts, money } from './types';
 import { readSnap, markEvent, ensureUser } from './app';
 
 export async function tg(env: Env, method: string, body: Record<string, unknown>): Promise<any> {
