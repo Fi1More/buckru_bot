@@ -1,15 +1,8 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022"],
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "types": ["@cloudflare/workers-types"],
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "forceConsistentCasingInFileNames": true
+    "target": "ES2022", "lib": ["ES2022"], "module": "ESNext",
+    "moduleResolution": "bundler", "types": ["@cloudflare/workers-types"],
+    "strict": true, "skipLibCheck": true, "noEmit": true
   },
-  "include": ["worker/**/*.ts"]
+  "include": ["worker"]
 }

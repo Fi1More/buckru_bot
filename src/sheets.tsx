@@ -1,0 +1,403 @@
+import React, { useState } from 'react';
+import type { State, Sheet, Draft, Currency, AccountType } from './types';
+import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, saveDraft, debtRepay, goalDep, rateSet, rateRefresh, reset, setSetting, update, toast } from './store';
+import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, pISO as pd, pISO as _p } from './lib/finance';
+import { money, short, CUR } from './lib/money';
+import Keypad from './components/Keypad';
+import Mascot from './components/Mascot';
+import EvRow, { StatusPill } from './components/EvRow';
+import { IBack, IX } from './components/icons';
+
+const Head = ({ t }: { t: string }) => (
+  <><div className="grab" /><div className="shhead"><button className="xbtn" onClick={closeSheet}><IBack size={16} /></button><div className="t">{t}</div><button className="xbtn" onClick={closeAll}><IX size={14} /></button></div></>
+);
+const Seg = ({ opts, val, on }: { opts: [string, string][]; val: string; on: (v: string) => void }) => (
+  <div className="seg">{opts.map(o => <button key={o[0]} className={val === o[0] ? 'on' : ''} onClick={() => on(o[0])}>{o[1]}</button>)}</div>
+);
+const Sw = ({ on, onClick }: { on: boolean; onClick: () => void }) => <button className={'sw' + (on ? ' on' : '')} onClick={onClick} />;
+const TYPES: [string, string, string][] = [['pay','🔁','Платёж'],['inc','💰','Доход'],['exp','🧾','Трата'],['income','🪙','Поступление'],['trf','🔀','Перевод'],['debt','🤝','Долг']];
+const newDraft = (): Draft => ({ type: 'exp', amt: 0, cur: 'BYN', cat: null, acc: null, to: null, date: TODAY, repeat: 'm', n: 2, dir: 'owe', person: '', name: '', note: '', editing: null });
+
+function FabSheet({ S }: { S: State }) {
+  return (
+    <><Head t="Что добавляем?" />
+      <div className="typegrid">{TYPES.map(t => <button key={t[0]} className="typecell" onClick={() => pushSheet('keypad', { title: t[2] + ' · сумма', curs: ['BYN','USD','RUB'], next: 'draft', type: t[0] })}><i>{t[1]}</i>{t[2]}</button>)}</div>
+      <div className="sect" style={{ marginTop: 14 }}>Быстрые пресеты</div>
+      <div className="chips">{[['☕ Кофе',450,'c1'],['⛽ Заправка',5000,'c2'],['🍔 Продукты',3500,'c0'],['🚕 Такси',1200,'c3']].map(p => (
+        <button key={p[0]} className="chip" onClick={() => { const d = newDraft(); d.type = 'exp'; d.amt = p[1] as number; d.cat = p[2] as string; d.name = p[0] as string; pushSheet('draft', { draft: d }); }}>{p[0]} · {short(p[1] as number)}</button>
+      ))}</div>
+    </>
+  );
+}
+function KeypadSheet({ data }: { data: any }) {
+  return (
+    <><Head t={data.title} />
+      <Keypad curs={data.curs} initialCur={data.cur}
+        onError={() => toast('Введи сумму больше нуля')}
+        onDone={(cents, cur) => {
+          if (data.next === 'draft') { const d = newDraft(); d.type = data.type; d.amt = cents; d.cur = cur; replaceSheet('draft', { draft: d }); }
+          else if (data.next === 'debt') { const d = newDraft(); d.type = 'debt'; d.amt = cents; d.cur = cur; d.date = addD(TODAY, 14); replaceSheet('draft', { draft: d }); }
+          else if (data.cb) data.cb(cents, cur);
+        }} />
+    </>
+  );
+}
+function DraftSheet({ S, data }: { S: State; data: any }) {
+  const [d, setD] = useState<Draft>(data.draft);
+  const set = (p: Partial<Draft>) => setD(x => ({ ...x, ...p }));
+  const needCat = ['pay','exp','inc','income'].includes(d.type);
+  const cats = S.cats.filter(c => !c.arch && (d.type === 'pay' || d.type === 'exp' ? c.kind === 'exp' : c.kind === 'inc'));
+  const accs = S.accounts.filter(a => !a.arch && (d.type === 'trf' || a.cur === d.cur));
+  const curCat = d.cat || (cats[0] && cats[0].id) || null;
+  const curAcc = d.acc || (accs.find(a => a.type !== 'goal') || accs[0] || {}).id || null;
+  const curTo = d.to || (S.accounts.find(a => a.id !== curAcc && !a.arch) || {}).id || null;
+  const toCur = curTo ? (acc(S, curTo)?.cur || d.cur) : d.cur;
+  const eff: Draft = { ...d, cat: curCat, acc: curAcc, to: curTo };
+  return (
+    <><Head t={TYPES.find(x => x[0] === d.type)![2] + ' · ' + money(d.amt, d.cur, S.settings.privacy)} />
+      {needCat && <><label className="fl">Категория</label><div className="catgrid">{cats.map(c => <button key={c.id} className={'catcell' + (curCat === c.id ? ' on' : '')} onClick={() => set({ cat: c.id })}><i>{c.icon}</i>{c.name}</button>)}</div></>}
+      {d.type === 'debt' && <>
+        <label className="fl">Направление</label>
+        <Seg opts={[['owe','Я должен'],['owed','Мне должны']]} val={d.dir} on={v => set({ dir: v as 'owe' | 'owed' })} />
+        <label className="fl">Кому / кто</label><input className="inp" placeholder="Имя" value={d.person} onChange={e => set({ person: e.target.value })} />
+      </>}
+      <label className="fl">{d.type === 'trf' ? 'Со счёта' : 'Счёт'}</label>
+      <select className="sel" value={curAcc || ''} onChange={e => set({ acc: e.target.value, to: d.type === 'trf' && d.to === e.target.value ? null : d.to })}>
+        {accs.map(a => <option key={a.id} value={a.id}>{a.icon} {a.name} · {short(a.bal, a.cur, S.settings.privacy)}</option>)}
+      </select>
+      {d.type === 'trf' && <>
+        <label className="fl">На счёт</label>
+        <select className="sel" value={curTo || ''} onChange={e => set({ to: e.target.value })}>
+          {S.accounts.filter(a => !a.arch && a.id !== curAcc).map(a => <option key={a.id} value={a.id}>{a.icon} {a.name} ({a.cur})</option>)}
+        </select>
+        <div className="xs mut" style={{ marginTop: 6 }}>Получит: {money(Math.round(d.amt * (S.rates[d.cur] || 1) / (S.rates[toCur] || 1)), toCur, S.settings.privacy)} по текущему курсу</div>
+      </>}
+      <label className="fl">Название</label><input className="inp" placeholder={needCat ? cat(S, curCat).name : 'Перевод'} value={d.name} onChange={e => set({ name: e.target.value })} />
+      <label className="fl">{d.type === 'debt' ? 'Вернуть до' : 'Дата'}</label><input className="inp" type="date" value={d.date} onChange={e => set({ date: e.target.value || TODAY })} />
+      {['pay','inc'].includes(d.type) && <>
+        <label className="fl">Повтор</label>
+        <Seg opts={[['o','Разово'],['m','Ежемес.'],['n','Каждые N'],['y','Ежегод.']]} val={d.repeat} on={v => set({ repeat: v })} />
+        {d.repeat === 'n' && <><label className="fl">Каждые N месяцев</label><input className="inp" type="number" min={2} max={12} value={d.n} onChange={e => set({ n: +e.target.value || 2 })} /></>}
+      </>}
+      <label className="fl">Заметка</label><input className="inp" placeholder="необязательно" value={d.note} onChange={e => set({ note: e.target.value })} />
+      <div style={{ height: 14 }} />
+      <button className="btn pri" onClick={() => {
+        if (!eff.amt || eff.amt <= 0) { toast('Сумма должна быть больше нуля'); return; }
+        if (eff.editing && S.events.find(x => x.id === eff.editing)?.sch) pushSheet('series', { draft: eff });
+        else saveDraft(eff, null);
+      }}>Сохранить</button>
+    </>
+  );
+}
+function SeriesSheet({ data }: { data: any }) {
+  return (
+    <><Head t="Что меняем?" />
+      <div className="sm mut b" style={{ marginBottom: 12 }}>Это повторяющаяся операция. Применить изменения к…</div>
+      <button className="btn sec" style={{ marginBottom: 8 }} onClick={() => saveDraft(data.draft, 'this')}>Только это событие</button>
+      <button className="btn pri" onClick={() => saveDraft(data.draft, 'future')}>Все будущие</button>
+    </>
+  );
+}
+function PaySheet({ S, data }: { S: State; data: any }) {
+  const e = S.events.find(x => x.id === data.id); if (!e) return <Head t="Операция" />;
+  const c = cat(S, e.cat), s = e.sch ? S.sch.find(x => x.id === e.sch) : null;
+  const hist = e.sch ? S.events.filter(x => x.sch === e.sch && x.date !== e.date).sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 6) : [];
+  const openDraft = () => {
+    const d = newDraft();
+    d.type = e.kind === 'inc' || e.kind === 'income' ? 'inc' : e.kind === 'trf' ? 'trf' : e.kind === 'debt' || e.kind === 'debtin' ? 'debt' : 'exp';
+    Object.assign(d, { amt: e.amt, cur: e.cur, cat: e.cat, acc: e.acc, to: e.to || null, date: e.date, name: e.name, note: e.note || '', editing: e.id });
+    closeAll(); pushSheet('draft', { draft: d });
+  };
+  return (
+    <><Head t="Операция" />
+      <div className="card" style={{ textAlign: 'center', padding: 18 }}>
+        <div className="catic" style={{ background: c.color + '1A', margin: '0 auto 8px', width: 52, height: 52, fontSize: 26 }}>{c.icon}</div>
+        <div className="black" style={{ fontSize: 26, color: isOut(e) ? '#1B1430' : '#16A34A' }}>{(isOut(e) ? '−' : '+') + money(e.amt, e.cur, S.settings.privacy).replace('−', '')}</div>
+        <div className="b" style={{ marginTop: 2 }}>{e.name}</div>
+        <div className="sm mut">{c.name} · {acc(S, e.acc)?.name || ''} · {pd(e.date).getDate()} {MONS[pd(e.date).getMonth()]}</div>
+        <div style={{ marginTop: 8 }}><StatusPill e={e} />{s && s.paused && <span className="pill gry">пауза</span>}</div>
+        {e.note && <div className="xs mut" style={{ marginTop: 6 }}>📝 {e.note}</div>}
+      </div>
+      {e.status === 'pending' && <>
+        <button className="btn grn" style={{ marginTop: 10 }} onClick={() => { pay(e.id); closeAll(); }}>✓ Оплатил</button>
+        <div className="row" style={{ marginTop: 8, gap: 8 }}>
+          <button className="btn sec sm" onClick={() => skip(e.id)}>⏭ Пропустить месяц</button>
+          {s && <button className="btn sec sm" onClick={() => pause(s.id)}>{s.paused ? '▶ Возобновить' : '⏸ Пауза'}</button>}
+        </div>
+      </>}
+      <div className="row" style={{ marginTop: 8, gap: 8 }}>
+        <button className="btn sec sm" onClick={openDraft}>✏️ Изменить</button>
+        <button className="btn dgr sm" onClick={() => delEvent(e.id)}>🗑 Удалить</button>
+      </div>
+      {!!hist.length && <><div className="sect">История серии</div><div className="card">{hist.map(h => (
+        <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} {pd(h.date).getFullYear()}</div><StatusPill e={h} /><div className="amt">{money(h.amt, h.cur, S.settings.privacy)}</div></div>
+      ))}</div></>}
+    </>
+  );
+}
+function DaySheet({ S, data }: { S: State; data: any }) {
+  const list = S.events.filter(e => e.date === data.d).sort((a, b) => b.amt - a.amt);
+  const d = pd(data.d);
+  return (
+    <><Head t={d.getDate() + ' ' + MONS[d.getMonth()] + ' · ' + WD[(d.getDay() + 6) % 7]} />
+      {list.length ? <div className="card">{list.map(e => <EvRow key={e.id} S={S} e={e} withBtn onOpen={id => pushSheet('pay', { id })} />)}</div> : <div className="empty"><i>🌴</i>В этот день ничего не платим. Красота.</div>}
+      <button className="btn pri" style={{ marginTop: 10 }} onClick={() => { const dr = newDraft(); dr.date = data.d; closeAll(); pushSheet('fab'); }}>+ Добавить на этот день</button>
+    </>
+  );
+}
+function GoalsSheet({ S }: { S: State }) {
+  const gs = S.accounts.filter(a => a.type === 'goal' && !a.arch);
+  return (
+    <><Head t="Копилки" />
+      {gs.map(g => { const p = Math.min(100, Math.round(g.bal / (g.target || 1) * 100)); return (
+        <div className="card" key={g.id} style={{ marginBottom: 10, cursor: 'pointer' }} onClick={() => pushSheet('goal', { id: g.id })}>
+          <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(g.bal, g.cur, S.settings.privacy)} / {money(g.target, g.cur, S.settings.privacy)}</div></div>{p >= 100 ? <span className="pill grn">готово 🎉</span> : <div className="black" style={{ color: 'var(--vio)' }}>{p}%</div>}</div>
+          <div className="prog" style={{ marginTop: 10 }}><i style={{ width: p + '%' }} /></div>
+        </div>); })}
+      <button className="btn pri" onClick={() => pushSheet('accForm', { id: null, forceType: 'goal' })}>+ Новая копилка</button>
+    </>
+  );
+}
+function GoalSheet({ S, data }: { S: State; data: any }) {
+  const g = acc(S, data.id); if (!g) return <Head t="Копилка" />;
+  const p = Math.min(100, g.bal / (g.target || 1) * 100), done = p >= 100;
+  const mood = done ? 'happy' : p > 0 ? 'worried' : 'broke';
+  const hist = S.events.filter(e => e.kind === 'trf' && e.to === g.id).sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 8);
+  return (
+    <><Head t={'Копилка · ' + g.name} />
+      <div className="card" style={{ textAlign: 'center', padding: 20 }}>
+        <div style={{ animation: 'bob 3s ease-in-out infinite', display: 'inline-block' }}><Mascot mood={mood} size={96} /></div>
+        <div className="black" style={{ fontSize: 32, color: 'var(--vio)', marginTop: 6 }}>{money(g.bal, g.cur, S.settings.privacy)}</div>
+        <div style={{ margin: '8px 0' }}><span className={'pill ' + (done ? 'grn' : 'pur')} style={{ fontSize: 13, padding: '6px 16px' }}>{done ? 'Цель взята! 🎉' : 'В процессе · ' + Math.round(p) + '%'}</span></div>
+        <div className="mile">{[25,50,75,100].map(m => <div key={m} className={'m' + (p >= m ? ' on' : '')}>{p >= m ? '✓' : '🔒'}</div>)}</div>
+        <div className="sm mut b">{done ? 'Можно тратить на отпуск.' : 'Цель: ' + money(g.target, g.cur, S.settings.privacy) + ' · осталось ' + money(Math.max(0, (g.target || 0) - g.bal), g.cur, S.settings.privacy)}</div>
+        <div className="prog" style={{ marginTop: 12 }}><i style={{ width: p + '%' }} /></div>
+      </div>
+      <button className="btn pri" style={{ marginTop: 12 }} onClick={() => pushSheet('keypad', { title: 'Закинуть в «' + g.name + '»', cb: (c: number) => goalDep(g.id, c) })}>💸 Закинуть</button>
+      <button className="btn sec" style={{ marginTop: 8 }} onClick={() => pushSheet('goalHist', { id: g.id })}>История операций</button>
+      {!!hist.length && <><div className="sect">Последние пополнения</div><div className="card">{hist.map(h => (
+        <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} · {acc(S, h.acc)?.name || ''}</div><div className="amt" style={{ color: '#16A34A' }}>+{money(Math.round(h.amt * (S.rates[h.cur] || 1) / (S.rates[g.cur] || 1)), g.cur, S.settings.privacy)}</div></div>
+      ))}</div></>}
+    </>
+  );
+}
+function GoalHistSheet({ S, data }: { S: State; data: any }) {
+  const g = acc(S, data.id); const hist = S.events.filter(e => e.kind === 'trf' && e.to === data.id);
+  return (
+    <><Head t={'История · ' + (g?.name || '')} />
+      {hist.length ? <div className="card">{hist.map(h => <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} · {acc(S, h.acc)?.name || ''}</div><div className="amt" style={{ color: '#16A34A' }}>+{money(h.amt, h.cur, S.settings.privacy)}</div></div>)}</div> : <div className="empty"><i>🫙</i>Пока пусто. Копилка грустит.</div>}
+    </>
+  );
+}
+function AccsSheet({ S }: { S: State }) {
+  return (
+    <><Head t="Счета" />
+      {S.accounts.filter(a => !a.arch).map(a => (
+        <div className="card" key={a.id} style={{ marginBottom: 8, cursor: 'pointer' }} onClick={() => pushSheet('accForm', { id: a.id })}>
+          <div className="row"><div className="catic" style={{ background: a.type === 'goal' ? '#FCE7F3' : '#F1E8FE' }}>{a.icon}</div><div style={{ flex: 1 }}><div className="b">{a.name}</div><div className="xs mut">{a.type === 'goal' ? 'копилка' : a.type === 'card' ? 'карта' : 'наличные'} · {a.cur}</div></div><div className="black">{money(a.bal, a.cur, S.settings.privacy)}</div></div>
+        </div>))}
+      <button className="btn pri" onClick={() => pushSheet('accForm', { id: null })}>+ Новый счёт</button>
+      {S.accounts.some(a => a.arch) && <><div className="sect">Архив</div>{S.accounts.filter(a => a.arch).map(a => (
+        <div className="card" key={a.id} style={{ marginBottom: 8, opacity: .6 }}><div className="row"><div className="catic">🗄️</div><div style={{ flex: 1 }} className="b">{a.name}</div><button className="btn sec sm" style={{ width: 'auto' }} onClick={() => update(s => { const x = s.accounts.find(y => y.id === a.id); if (x) x.arch = false; }, true)}>Вернуть</button></div></div>))}</>}
+    </>
+  );
+}
+function AccFormSheet({ S, data }: { S: State; data: any }) {
+  const a = data.id ? acc(S, data.id) : null;
+  const [name, setName] = useState(a?.name || '');
+  const [cur, setCur] = useState<Currency>(a?.cur || 'BYN');
+  const [type, setType] = useState<AccountType>(data.forceType || a?.type || 'card');
+  const [bal, setBal] = useState(a?.bal || 0);
+  const [target, setTarget] = useState(a?.target || 0);
+  return (
+    <><Head t={a ? 'Счёт' : 'Новый счёт'} />
+      <label className="fl">Название</label><input className="inp" value={name} placeholder="Карта Priorbank" onChange={e => setName(e.target.value)} />
+      <label className="fl">Валюта</label><Seg opts={[['BYN','BYN'],['USD','USD'],['RUB','RUB']]} val={cur} on={v => setCur(v as Currency)} />
+      <label className="fl">Тип</label><Seg opts={[['card','💳 Карта'],['cash','💵 Наличные'],['goal','🎯 Копилка']]} val={type} on={v => setType(v as AccountType)} />
+      <label className="fl">Баланс</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Баланс', cb: (c: number) => setBal(c) })}>{money(bal, cur, S.settings.privacy)}</button>
+      {type === 'goal' && <><label className="fl">Цель</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Цель копилки', cb: (c: number) => setTarget(c) })}>{money(target, cur, S.settings.privacy)}</button></>}
+      <div style={{ height: 14 }} />
+      <button className="btn pri" onClick={() => {
+        update(s => {
+          if (a) { const x = s.accounts.find(y => y.id === a.id); if (x) Object.assign(x, { name: name || 'Счёт', cur, type, bal, target: type === 'goal' ? (target || 100000) : undefined }); }
+          else s.accounts.push({ id: Math.random().toString(36).slice(2, 10), name: name || 'Счёт', icon: type === 'goal' ? '🎯' : type === 'card' ? '💳' : '💵', cur, type, bal, target: type === 'goal' ? (target || 100000) : undefined, arch: false });
+        }, true);
+        closeAll(); toast('Счёт сохранён', true);
+      }}>Сохранить</button>
+      {a && <button className="btn dgr" style={{ marginTop: 8 }} onClick={() => { update(s => { const x = s.accounts.find(y => y.id === a.id); if (x) x.arch = true; }, true); closeAll(); toast('В архиве. История цела.', true); }}>🗄 В архив</button>}
+    </>
+  );
+}
+function CatsSheet({ S }: { S: State }) {
+  const Row = ({ c }: { c: State['cats'][number] }) => (
+    <div className="payrow" onClick={() => pushSheet('catForm', { id: c.id })}>
+      <div className="catic" style={{ background: c.color + '1A' }}>{c.icon}</div>
+      <div style={{ flex: 1 }}><div className="nm">{c.name}</div>{c.env > 0 && <div className="sb">конверт {short(c.env, 'BYN', S.settings.privacy)} / мес</div>}</div>
+      <div className="ch mut">›</div>
+    </div>
+  );
+  return (
+    <><Head t="Категории" />
+      <div className="sect" style={{ marginTop: 0 }}>Расходы</div>
+      <div className="card">{S.cats.filter(c => c.kind === 'exp' && !c.arch).map(c => <Row key={c.id} c={c} />)}</div>
+      <div className="sect">Доходы</div>
+      <div className="card">{S.cats.filter(c => c.kind === 'inc' && !c.arch).map(c => <Row key={c.id} c={c} />)}</div>
+      <button className="btn pri" style={{ marginTop: 10 }} onClick={() => pushSheet('catForm', { id: null })}>+ Категория</button>
+    </>
+  );
+}
+function CatFormSheet({ S, data }: { S: State; data: any }) {
+  const c = data.id ? S.cats.find(x => x.id === data.id) : null;
+  const [name, setName] = useState(c?.name || '');
+  const [icon, setIcon] = useState(c?.icon || '🗂️');
+  const [kind, setKind] = useState<'exp' | 'inc'>(c?.kind || 'exp');
+  const [env, setEnv] = useState(c?.env || 0);
+  return (
+    <><Head t={c ? 'Категория' : 'Новая категория'} />
+      <label className="fl">Название</label><input className="inp" value={name} onChange={e => setName(e.target.value)} />
+      <label className="fl">Иконка (эмодзи)</label><input className="inp" value={icon} maxLength={4} onChange={e => setIcon(e.target.value)} />
+      <label className="fl">Тип</label><Seg opts={[['exp','Расход'],['inc','Доход']]} val={kind} on={v => setKind(v as 'exp' | 'inc')} />
+      <label className="fl">Конверт на месяц (0 = нет)</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Конверт на месяц', cb: (x: number) => setEnv(x) })}>{money(env, 'BYN', S.settings.privacy)}</button>
+      <div className="xs mut" style={{ marginTop: 6 }}>Конверт — план переменной траты на месяц. В прогнозе он равномерно распределяется по дням.</div>
+      <div style={{ height: 12 }} />
+      <button className="btn pri" onClick={() => {
+        update(s => {
+          if (c) { const x = s.cats.find(y => y.id === c.id); if (x) Object.assign(x, { name: name || 'Категория', icon: icon || '🗂️', kind, env }); }
+          else s.cats.push({ id: Math.random().toString(36).slice(2, 10), name: name || 'Категория', icon: icon || '🗂️', kind, env, color: ['#7C3AED','#C026D3','#3B82F6','#06B6D4','#16A34A','#F59E0B','#EC4899','#EF4444'][s.cats.length % 8], arch: false });
+        }, true);
+        closeAll(); toast('Категория сохранена', true);
+      }}>Сохранить</button>
+      {c && <button className="btn dgr" style={{ marginTop: 8 }} onClick={() => { update(s => { const x = s.cats.find(y => y.id === c.id); if (x) x.arch = true; }, true); closeAll(); toast('Категория в архиве', true); }}>🗄 В архив</button>}
+    </>
+  );
+}
+function DebtsSheet({ S }: { S: State }) {
+  const Card = ({ d }: { d: State['debts'][number] }) => {
+    const p = Math.round((1 - d.rem / (d.amt || 1)) * 100), over = d.due < TODAY && d.rem > 0;
+    return (
+      <div className="card" style={{ marginBottom: 8 }}>
+        <div className="row"><div className="catic" style={{ background: d.dir === 'owe' ? '#FEE2E2' : '#DCFCE7' }}>{d.dir === 'owe' ? '😬' : '🤝'}</div>
+          <div style={{ flex: 1 }}><div className="b">{d.person}</div><div className="xs mut">{d.rem > 0 ? 'осталось ' + money(d.rem, d.cur, S.settings.privacy) + ' из ' + money(d.amt, d.cur, S.settings.privacy) : 'закрыт 🎉'} · до {pd(d.due).getDate()} {MONS[pd(d.due).getMonth()]} {over && <span className="pill red">просрочен</span>}</div></div></div>
+        <div className="prog" style={{ margin: '10px 0' }}><i style={{ width: p + '%' }} /></div>
+        {d.rem > 0 && <button className={'btn sm ' + (d.dir === 'owe' ? 'pri' : 'grn')} onClick={() => pushSheet('keypad', { title: (d.dir === 'owe' ? 'Погасить' : 'Принять') + ' · ' + d.person, cb: (c: number) => debtRepay(d.id, c) })}>{d.dir === 'owe' ? '💸 Погасить часть' : '📥 Принять часть'}</button>}
+      </div>
+    );
+  };
+  return (
+    <><Head t="Долги" />
+      <div className="sect" style={{ marginTop: 0 }}>Мне должны · {short(S.debts.filter(d => d.dir === 'owed').reduce((s, d) => s + d.rem * (S.rates[d.cur] || 1), 0), S.settings.base, S.settings.privacy)}</div>
+      {S.debts.filter(d => d.dir === 'owed').map(d => <Card key={d.id} d={d} />)}
+      <div className="sect">Я должен · {short(S.debts.filter(d => d.dir === 'owe').reduce((s, d) => s + d.rem * (S.rates[d.cur] || 1), 0), S.settings.base, S.settings.privacy)}</div>
+      {S.debts.filter(d => d.dir === 'owe').map(d => <Card key={d.id} d={d} />)}
+      <button className="btn pri" onClick={() => pushSheet('keypad', { title: 'Долг · сумма', curs: ['BYN','USD','RUB'], next: 'debt' })}>+ Новый долг</button>
+    </>
+  );
+}
+function RatesSheet({ S }: { S: State }) {
+  return (
+    <><Head t="Курсы · к BYN" />
+      {(['USD','RUB'] as Currency[]).map(c => (
+        <div className="card" key={c} style={{ marginBottom: 8 }}>
+          <div className="row"><div className="catic" style={{ background: '#DCFCE7' }}>{CUR[c]}</div><div style={{ flex: 1 }}><div className="b">1 {c}</div><div className="xs mut">обновлено {S.rateUp}</div></div><div className="black" style={{ fontSize: 18 }}>{S.rates[c].toFixed(4)} Br</div><button className="icobtn" onClick={() => pushSheet('keypad', { title: 'Курс 1 ' + c + ' к BYN', cb: (x: number) => rateSet(c, x / 100) })}>✏️</button></div>
+        </div>))}
+      <button className="btn pri" onClick={rateRefresh}>🔄 Обновить (Нацбанк)</button>
+      <div className="xs mut" style={{ marginTop: 10, textAlign: 'center' }}>Курсы фиксируются на дату операции — история не пляшет.</div>
+    </>
+  );
+}
+function SettingsSheet({ S }: { S: State }) {
+  const st = S.settings;
+  const Row = ({ t, s, children }: { t: string; s: string; children: React.ReactNode }) => (
+    <div className="setrow"><div style={{ flex: 1 }}><div className="t">{t}</div><div className="s">{s}</div></div>{children}</div>
+  );
+  return (
+    <><Head t="Настройки" />
+      <div className="card"><div className="sect" style={{ margin: '0 0 4px' }}>🔔 Уведомления</div>
+        <Row t="Время пуша" s="бот пришлёт платежи дня"><input type="time" value={st.push} onChange={e => setSetting('push', e.target.value)} /></Row>
+        <Row t="Раннее напоминание" s="за день: «Завтра необходимо оплатить…»"><Sw on={st.early} onClick={() => setSetting('early', !st.early)} /></Row>
+        <button className="btn sec sm" style={{ marginTop: 10 }} onClick={() => pushSheet('bot')}>📨 Тест пуша бота</button>
+      </div>
+      <div className="card" style={{ marginTop: 10 }}><div className="sect" style={{ margin: '0 0 4px' }}>📱 Приложение</div>
+        <Row t="Вид платежей" s="по умолчанию"><div className="seg" style={{ width: 150 }}><button className={st.view === 'cal' ? 'on' : ''} onClick={() => setSetting('view', 'cal')}>📅</button><button className={st.view === 'list' ? 'on' : ''} onClick={() => setSetting('view', 'list')}>☰</button></div></Row>
+        <Row t="Базовая валюта" s="для сводных цифр"><select className="sel" style={{ width: 100 }} value={st.base} onChange={e => setSetting('base', e.target.value)}>{['BYN','USD','RUB'].map(c => <option key={c}>{c}</option>)}</select></Row>
+        <Row t="Безопасный остаток" s="подушка — красная черта прогноза"><button className="btn sec sm" style={{ width: 'auto' }} onClick={() => pushSheet('keypad', { title: 'Безопасный остаток', cb: (c: number) => setSetting('buffer', c) })}>{short(st.buffer, st.base, st.privacy)}</button></Row>
+        <Row t="Privacy-режим" s="скрывать суммы от чужих глаз"><Sw on={st.privacy} onClick={() => setSetting('privacy', !st.privacy)} /></Row>
+        <Row t="Звуки" s="монетка при оплате"><Sw on={st.sound} onClick={() => setSetting('sound', !st.sound)} /></Row>
+      </div>
+      <div className="card" style={{ marginTop: 10 }}><div className="sect" style={{ margin: '0 0 4px' }}>🧮 Прогноз</div>
+        <Row t="Разброс переменных трат" s={'±' + st.spread + '% для сценариев прогноза'}><span /></Row>
+        <input type="range" min={5} max={50} value={st.spread} onChange={e => setSetting('spread', +e.target.value)} />
+      </div>
+      <div className="card" style={{ marginTop: 10 }}><div className="sect" style={{ margin: '0 0 4px' }}>💾 Данные</div>
+        <button className="btn sec sm" onClick={() => pushSheet('reset')}>♻️ Сбросить демо-данные</button>
+      </div>
+    </>
+  );
+}
+function BotSheet({ S }: { S: State }) {
+  const day = S.settings.early ? addD(TODAY, 1) : TODAY;
+  const list = S.events.filter(e => e.date === day && e.status === 'pending' && ['pay','exp','debt'].includes(e.kind));
+  return (
+    <><Head t="Пуш бота · превью" />
+      <div className="xs mut b" style={{ marginBottom: 8 }}>Так выглядит сообщение в диалоге с ботом в {S.settings.push}{S.settings.early ? ' (раннее напоминание — за день)' : ''}:</div>
+      <div className="tgmsg"><div className="bh"><Mascot mood="happy" size={26} /> Buckly Bot</div>
+        <div className="b" style={{ fontSize: 13 }}>{S.settings.early ? '⏰ Завтра необходимо будет оплатить:' : '💸 Сегодня к оплате:'}</div>
+        {list.length ? list.map(e => (
+          <div className="tgrow" key={e.id}><span>{cat(S, e.cat).icon} {e.name} · <b>{money(e.amt, e.cur, S.settings.privacy)}</b></span>
+            <div className="tgbtns">
+              <button className="tgb y" onClick={() => pay(e.id)}>✅ Оплатил</button>
+              <button className="tgb l" onClick={() => toast('⏰ Напомню вечером в 18:00')}>⏰ Позже</button>
+              <button className="tgb n" onClick={() => toast('❌ Ок, завтра будет просрочка. Бот напомнит.')}>❌</button>
+            </div></div>
+        )) : <div className="sm mut" style={{ padding: '8px 0' }}>Платежей нет — живём спокойно 🌴</div>}
+      </div>
+      <div className="xs mut" style={{ marginTop: 10, textAlign: 'center' }}>Кнопки реально работают: «Оплатил» сразу записывается в приложение.</div>
+    </>
+  );
+}
+function AboutSheet() {
+  return (
+    <><Head t="О приложении" />
+      <div className="card" style={{ textAlign: 'center', padding: 22 }}>
+        <Mascot mood="happy" size={110} />
+        <div className="black" style={{ fontSize: 24, color: 'var(--vio)', marginTop: 8 }}>Buckly</div>
+        <div className="sm mut b">доживу до зарплаты · v1.1</div>
+        <div className="sm" style={{ marginTop: 12, lineHeight: 1.7 }}>Показывает, сколько ты платишь и когда,<br />сколько получаешь и сколько останется.<br />Предупреждает, если деньги заканчиваются раньше зарплаты,<br />и напоминает об оплатах через бота.</div>
+        <div className="xs mut" style={{ marginTop: 12 }}>сделано с 💜</div>
+      </div>
+    </>
+  );
+}
+function ResetSheet() {
+  return (
+    <><Head t="Сбросить всё?" />
+      <div className="sm b mut" style={{ marginBottom: 12 }}>Все данные заменятся демо-посевом. Безвозвратно.</div>
+      <button className="btn dgr" onClick={() => { reset(); closeAll(); }}>Да, сбросить</button>
+      <button className="btn sec" style={{ marginTop: 8 }} onClick={closeSheet}>Нет, оставить</button>
+    </>
+  );
+}
+export function renderSheet(sheet: Sheet, S: State): React.ReactNode {
+  switch (sheet.kind) {
+    case 'fab': return <FabSheet S={S} />;
+    case 'keypad': return <KeypadSheet data={sheet.data} />;
+    case 'draft': return <DraftSheet S={S} data={sheet.data} />;
+    case 'series': return <SeriesSheet data={sheet.data} />;
+    case 'pay': return <PaySheet S={S} data={sheet.data} />;
+    case 'day': return <DaySheet S={S} data={sheet.data} />;
+    case 'goals': return <GoalsSheet S={S} />;
+    case 'goal': return <GoalSheet S={S} data={sheet.data} />;
+    case 'goalHist': return <GoalHistSheet S={S} data={sheet.data} />;
+    case 'accs': return <AccsSheet S={S} />;
+    case 'accForm': return <AccFormSheet S={S} data={sheet.data} />;
+    case 'cats': return <CatsSheet S={S} />;
+    case 'catForm': return <CatFormSheet S={S} data={sheet.data} />;
+    case 'debts': return <DebtsSheet S={S} />;
+    case 'rates': return <RatesSheet S={S} />;
+    case 'settings': return <SettingsSheet S={S} />;
+    case 'bot': return <BotSheet S={S} />;
+    case 'about': return <AboutSheet />;
+    case 'reset': return <ResetSheet />;
+    default: return <Head t="Buckly" />;
+  }
+}

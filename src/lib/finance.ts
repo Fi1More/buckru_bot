@@ -1,257 +1,116 @@
-// ── Финансовая модель Buckly (см. SPEC «Финансовая модель») ──────────────
-// Все суммы — целые копейки. Детерминированный дневной кэш-флоу + Монте-Карло
-// с seed-RNG для стабильности между рендерами.
+import type { State, EventItem, Currency } from '../types';
+import { mulberry } from './money';
 
-import type { Snapshot, Currency } from './types';
+export const pad = (n: number) => String(n).padStart(2, '0');
+export const iso = (d: Date) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+export const pISO = (s: string) => { const [a, b, c] = s.split('-').map(Number); return new Date(a, b - 1, c, 12); };
+export const addD = (s: string, n: number) => { const d = pISO(s); d.setDate(d.getDate() + n); return iso(d); };
+export const dim = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
+export const TODAY = iso(new Date());
+export const NOWY = new Date().getFullYear();
+export const NOWM = new Date().getMonth();
+export const MON = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
+export const MONS = ['янв','фев','мар','апр','май','июн','июл','авг','сен','окт','ноя','дек'];
+export const WD = ['пн','вт','ср','чт','пт','сб','вс'];
 
-export interface DayPoint {
-  date: string; // YYYY-MM-DD
-  p10: number; // копейки
-  p50: number;
-  p90: number;
-  income: number; // доходы дня (детерм.)
-  expense: number; // платежи дня (детерм.)
+export const toB = (S: State, c: number, cur: Currency) => (c || 0) * (S.rates[cur] || 1);
+export const fromB = (S: State, c: number, cur: Currency) => (c || 0) / (S.rates[cur] || 1);
+export const conv = (S: State, c: number, f: Currency, t: Currency) => (c || 0) * (S.rates[f] || 1) / (S.rates[t] || 1);
+export const acc = (S: State, id: string | null | undefined) => S.accounts.find(a => a.id === id);
+export const cat = (S: State, id: string | null | undefined) => S.cats.find(c => c.id === id) || { id: 'x', name: 'Прочее', icon: '🗂️', color: '#8B87A0', kind: 'exp' as const, env: 0, arch: false };
+export const evBase = (S: State, e: EventItem) => toB(S, e.amt, e.cur);
+export const isOut = (e: EventItem) => ['pay','exp','debt','give'].includes(e.kind) || (e.kind === 'repay' && e.dir === 'owe');
+
+export function signOf(S: State, e: EventItem): number {
+  const a = acc(S, e.acc);
+  switch (e.kind) {
+    case 'pay': case 'exp': return -1;
+    case 'inc': case 'income': return 1;
+    case 'debt': return -1;
+    case 'debtin': return 1;
+    case 'repay': return e.dir === 'owe' ? -1 : 1;
+    case 'trf': { const t = acc(S, e.to); const fg = a && a.type === 'goal', tg = t && t.type === 'goal'; return fg ? 1 : tg ? -1 : 0; }
+  }
+  return 0;
+}
+export function effect(S: State, e: EventItem, dir: number) {
+  const a = acc(S, e.acc); if (!a) return;
+  if (e.kind === 'trf') { const t = acc(S, e.to); a.bal -= dir * e.amt; if (t) t.bal += dir * Math.round(conv(S, e.amt, e.cur, t.cur)); return; }
+  const s = signOf(S, e); if (s !== 0) a.bal += dir * s * e.amt;
+}
+export const liquid = (S: State) => S.accounts.filter(a => !a.arch && a.type !== 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
+export const goalsSum = (S: State) => S.accounts.filter(a => !a.arch && a.type === 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
+export const oweSum = (S: State) => S.debts.filter(d => d.dir === 'owe').reduce((s, d) => s + toB(S, d.rem, d.cur), 0);
+export const owedSum = (S: State) => S.debts.filter(d => d.dir === 'owed').reduce((s, d) => s + toB(S, d.rem, d.cur), 0);
+export const envDaily = (S: State) => S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0) / dim(NOWY, NOWM);
+
+export function ensure(S: State, from: string, to: string) {
+  const have = new Set(S.events.map(e => e.sch + '|' + e.date));
+  for (const s of S.sch) {
+    if (s.paused) continue;
+    const dates: string[] = [];
+    if (s.rr.t === 'o') { if (s.rr.d >= from && s.rr.d <= to) dates.push(s.rr.d); }
+    else {
+      let y = +from.slice(0, 4), m = +from.slice(5, 7) - 1;
+      const endY = +to.slice(0, 4), endM = +to.slice(5, 7) - 1;
+      const anchor = s.rr.t === 'n' ? { y: +s.rr.a.slice(0, 4), m: +s.rr.a.slice(5, 7) - 1 } : { y, m };
+      let guard = 0;
+      while ((y < endY || (y === endY && m <= endM)) && guard++ < 400) {
+        if (s.rr.t === 'm') dates.push(y + '-' + pad(m + 1) + '-' + pad(Math.min(s.rr.d, dim(y, m))));
+        else if (s.rr.t === 'y' && m === s.rr.m) dates.push(y + '-' + pad(m + 1) + '-' + pad(Math.min(s.rr.d, dim(y, m))));
+        else if (s.rr.t === 'n') { const diff = (y - anchor.y) * 12 + (m - anchor.m); if (diff >= 0 && diff % s.rr.n === 0) dates.push(y + '-' + pad(m + 1) + '-' + pad(Math.min(s.rr.d, dim(y, m)))); }
+        m++; if (m > 11) { m = 0; y++; }
+      }
+    }
+    for (const d of dates) {
+      if (d < from || d > to) continue;
+      const k = s.id + '|' + d; if (have.has(k)) continue; have.add(k);
+      const past = d < TODAY;
+      S.events.push({ id: Math.random().toString(36).slice(2, 10), sch: s.id, kind: s.kind === 'pay' ? 'pay' : 'inc', name: s.name, cat: s.cat, acc: s.acc, amt: s.amt, cur: s.cur, date: d, status: past ? (s.overdue ? 'pending' : 'paid') : 'pending', paidAt: past && !s.overdue ? d : null, note: '' });
+    }
+  }
+}
+export function regenFuture(S: State, sid: string) {
+  S.events = S.events.filter(e => !(e.sch === sid && e.date >= TODAY && e.status === 'pending'));
+  ensure(S, TODAY, addD(TODAY, 150));
 }
 
-export interface ForecastResult {
-  points: DayPoint[];
-  minDay: DayPoint | null;
-  minMedian: number;
-  probNegative: number; // P(минимум < 0)
-  probBelowBuffer: number; // P(минимум < подушка)
-  freeMoney: number; // свободные деньги сейчас, копейки в BYN
-  liquidTotal: number; // ликвидные балансы, BYN
-}
-
-// ── Даты ────────────────────────────────────────────────
-export const parseDate = (s: string) => {
-  const [y, m, d] = s.split('-').map(Number);
-  return new Date(y, m - 1, d);
-};
-export const fmtDate = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-export const addDays = (s: string, n: number) => {
-  const d = parseDate(s);
-  d.setDate(d.getDate() + n);
-  return fmtDate(d);
-};
-export const daysInMonth = (year: number, month0: number) => new Date(year, month0 + 1, 0).getDate();
-export const isOverdue = (status: string, date: string, today: string) => status === 'pending' && date < today;
-
-// ── Конвертация валют ───────────────────────────────────
-export function toByn(amountMinor: number, currency: Currency, snap: Snapshot): number {
-  if (currency === 'BYN') return amountMinor;
-  const r = snap.rates.find((x) => x.currency === currency);
-  return Math.round(amountMinor * (r ? r.rate_to_byn : 1));
-}
-export function convert(amountMinor: number, from: Currency, to: Currency, snap: Snapshot): number {
-  if (from === to) return amountMinor;
-  const byn = toByn(amountMinor, from, snap);
-  if (to === 'BYN') return byn;
-  const r = snap.rates.find((x) => x.currency === to);
-  return Math.round(byn / (r ? r.rate_to_byn : 1));
-}
-
-/** Ликвидные счета (не goal, не архив) → BYN копейки */
-export function liquidTotal(snap: Snapshot): number {
-  return snap.accounts
-    .filter((a) => !a.archived && a.type !== 'goal')
-    .reduce((s, a) => s + toByn(a.balance, a.currency, snap), 0);
-}
-
-/** События, которые ещё НЕ учтены в балансах (pending из будущего/просрочка).
- *  Paid-события уже в балансах — в прогноз не входят (по SPEC). */
-export function pendingEvents(snap: Snapshot, from: string, to: string) {
-  return snap.events.filter(
-    (e) => e.status === 'pending' && e.date >= from && e.date <= to && e.kind !== 'transfer',
-  );
-}
-
-/** Свободные деньги = ликвидные − неоплаченные платежи до конца месяца − остаток конвертов месяца */
-export function freeMoney(snap: Snapshot): number {
-  const today = snap.today;
-  const t = parseDate(today);
-  const endMonth = fmtDate(new Date(t.getFullYear(), t.getMonth() + 1, 0));
-  const liq = liquidTotal(snap);
-  const pendOut = pendingEvents(snap, today, endMonth)
-    .filter((e) => e.kind === 'payment' || e.kind === 'oneoff_exp')
-    .reduce((s, e) => s + toByn(e.amount, e.currency, snap), 0);
-  const pendIn = pendingEvents(snap, today, endMonth)
-    .filter((e) => e.kind === 'income' || e.kind === 'oneoff_inc')
-    .reduce((s, e) => s + toByn(e.amount, e.currency, snap), 0);
-  // остаток конвертов: план × доля оставшихся дней
-  const daysLeft = (parseDate(endMonth).getTime() - parseDate(today).getTime()) / 86400000 + 1;
-  const dim = daysInMonth(t.getFullYear(), t.getMonth());
-  const envRemain = snap.categories
-    .filter((c) => !c.archived && c.kind === 'expense' && c.envelope_monthly > 0)
-    .reduce((s, c) => s + (c.envelope_monthly * daysLeft) / dim, 0);
-  return Math.round(liq + pendIn - pendOut - envRemain);
-}
-
-// ── Seed RNG (mulberry32) + нормальное распределение ───
-export function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-const gauss = (rand: () => number) => {
-  // Box-Muller
-  let u = 0;
-  let v = 0;
-  while (u === 0) u = rand();
-  while (v === 0) v = rand();
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
-};
-
-// ── Прогноз: детерминированный кэш-флоу + коридор MC ───
-export function forecast(snap: Snapshot, horizonDays = 45, runs = 600): ForecastResult {
-  const today = snap.today;
-  const start = addDays(today, 1); // прогноз со следующего дня (сегодняшний баланс — точка отсчёта)
-  const evs = pendingEvents(snap, start, addDays(today, horizonDays));
-  const liq = liquidTotal(snap);
-
-  // Дневная норма конвертов (BYN копейки)
-  const t0 = parseDate(today);
-  const dim = daysInMonth(t0.getFullYear(), t0.getMonth());
-  const dailyEnvelope =
-    snap.categories
-      .filter((c) => !c.archived && c.kind === 'expense' && c.envelope_monthly > 0)
-      .reduce((s, c) => s + c.envelope_monthly, 0) / dim;
-
-  // Карта день -> потоки
-  const dayIncome = new Map<string, number>();
-  const dayExpense = new Map<string, number>();
+export interface Projection { days: number; det: number[]; p10: number[]; p50: number[]; p90: number[]; marks: { i: number; up: boolean }[]; minIdx: number; minVal: number; minDate: string; gap: number; zero: number; b0: number; }
+export function project(S: State, days = 45, runs = 500): Projection {
+  ensure(S, TODAY, addD(TODAY, days + 2));
+  const evs = S.events.filter(e => e.status === 'pending' && e.date <= addD(TODAY, days));
+  const byDay = Array.from({ length: days }, () => 0); const marks: { i: number; up: boolean }[] = [];
   for (const e of evs) {
-    const v = toByn(e.amount, e.currency, snap);
-    if (e.kind === 'income' || e.kind === 'oneoff_inc') {
-      dayIncome.set(e.date, (dayIncome.get(e.date) ?? 0) + v);
-    } else if (e.kind === 'payment' || e.kind === 'oneoff_exp') {
-      dayExpense.set(e.date, (dayExpense.get(e.date) ?? 0) + v);
-    }
-    // debt_repay тоже списывает деньги:
-    if (e.kind === 'debt_repay') dayExpense.set(e.date, (dayExpense.get(e.date) ?? 0) + v);
+    let i = Math.max(0, Math.round((pISO(e.date).getTime() - pISO(TODAY).getTime()) / 864e5)); if (i >= days) i = days - 1;
+    byDay[i] += signOf(S, e) * evBase(S, e);
+    if (Math.abs(evBase(S, e)) >= 5000) marks.push({ i, up: signOf(S, e) > 0 });
   }
-
-  const spreadPct = Math.min(50, Math.max(5, snap.settings.mc_spread)) / 100;
-  const dates: string[] = [];
-  for (let i = 0; i <= horizonDays; i++) dates.push(addDays(today, i));
-
-  // Позиционный массив детерминированных дельт
-  const detDelta = dates.map((d, i) => {
-    if (i === 0) return 0;
-    return (dayIncome.get(d) ?? 0) - (dayExpense.get(d) ?? 0) - dailyEnvelope;
-  });
-
-  const rand = rng(hashSeed(today + '|' + snap.settings.user_id));
-  const n = dates.length;
-  const tracks: number[][] = [];
+  const mean = envDaily(S), sd = mean * S.settings.spread / 100, b0 = liquid(S);
+  const det: number[] = []; let b = b0;
+  for (let d = 0; d < days; d++) { b += byDay[d] - mean; det.push(b); }
+  const rng = mulberry(42);
+  const norm = () => { const u = Math.max(rng(), 1e-9), v = rng(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+  const per: number[][] = Array.from({ length: days }, () => []);
+  let gap = 0, zero = 0;
   for (let r = 0; r < runs; r++) {
-    const track = new Array<number>(n);
-    let bal = liq;
-    track[0] = bal;
-    for (let i = 1; i < n; i++) {
-      // разброс только на переменную часть (конверты), truncated >= 0
-      const noisyEnv = Math.max(0, dailyEnvelope * (1 + spreadPct * gauss(rand)));
-      const inc = dayIncome.get(dates[i]) ?? 0;
-      const exp = (dayExpense.get(dates[i]) ?? 0) - dailyEnvelope + noisyEnv;
-      bal = bal + inc - exp;
-      track[i] = bal;
-    }
-    tracks.push(track);
+    let bb = b0, mn = Infinity;
+    for (let d = 0; d < days; d++) { const spend = Math.max(0, mean + sd * norm()); bb += byDay[d] - spend; per[d].push(bb); if (bb < mn) mn = bb; }
+    if (mn < S.settings.buffer) gap++; if (mn < 0) zero++;
   }
-
-  const points: DayPoint[] = dates.map((d, i) => {
-    const vals = tracks.map((tr) => tr[i]).sort((a, b) => a - b);
-    const q = (p: number) => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))];
-    return {
-      date: d,
-      p10: q(0.1),
-      p50: q(0.5),
-      p90: q(0.9),
-      income: dayIncome.get(d) ?? 0,
-      expense: dayExpense.get(d) ?? 0,
-    };
-  });
-
-  let minIdx = 0;
-  for (let i = 1; i < n; i++) if (points[i].p50 < points[minIdx].p50) minIdx = i;
-
-  const buffer = snap.settings.safety_buffer;
-  let negCount = 0;
-  let bufCount = 0;
-  for (const tr of tracks) {
-    let mn = Infinity;
-    for (let i = 1; i < n; i++) mn = Math.min(mn, tr[i]);
-    if (mn < 0) negCount++;
-    if (mn < buffer) bufCount++;
-  }
-
-  void detDelta;
-  return {
-    points,
-    minDay: points[minIdx],
-    minMedian: points[minIdx].p50,
-    probNegative: negCount / runs,
-    probBelowBuffer: bufCount / runs,
-    freeMoney: freeMoney(snap),
-    liquidTotal: liq,
-  };
+  const p10: number[] = [], p50: number[] = [], p90: number[] = [];
+  for (let d = 0; d < days; d++) { const a = per[d].sort((x, y) => x - y); p10.push(a[Math.floor(runs * .1)]); p50.push(a[Math.floor(runs * .5)]); p90.push(a[Math.floor(runs * .9)]); }
+  let mi = 0; det.forEach((v, i) => { if (v < det[mi]) mi = i; });
+  return { days, det, p10, p50, p90, marks, minIdx: mi, minVal: det[mi], minDate: addD(TODAY, mi), gap: Math.round(gap / runs * 100), zero: Math.round(zero / runs * 100), b0 };
 }
-
-function hashSeed(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-// ── Метрики аналитики ───────────────────────────────────
-export interface Metrics {
-  loadPct: number; // нагрузка = (платежи+конверты)/доход %
-  savingsRate: number; // %
-  runwayDays: number; // свободные / дневной burn
-  liquidityMonths: number; // ликвид / мес. обязательства
-  netWorthByn: number; // активы+копилки+мне должны−я должен
-}
-
-export function monthlyMetrics(snap: Snapshot): Metrics {
-  const t = parseDate(snap.today);
-  const first = fmtDate(new Date(t.getFullYear(), t.getMonth(), 1));
-  const last = fmtDate(new Date(t.getFullYear(), t.getMonth() + 1, 0));
-  const inMonth = pendingEvents(snap, first, last);
-  const incomes = inMonth
-    .filter((e) => e.kind === 'income' || e.kind === 'oneoff_inc')
-    .reduce((s, e) => s + toByn(e.amount, e.currency, snap), 0);
-  const payments = inMonth
-    .filter((e) => e.kind === 'payment' || e.kind === 'oneoff_exp' || e.kind === 'debt_repay')
-    .reduce((s, e) => s + toByn(e.amount, e.currency, snap), 0);
-  const envelopes = snap.categories
-    .filter((c) => !c.archived && c.kind === 'expense')
-    .reduce((s, c) => s + c.envelope_monthly, 0);
-  const out = payments + envelopes;
-  const dailyBurn = out / daysInMonth(t.getFullYear(), t.getMonth());
-  const free = freeMoney(snap);
-  const assets = snap.accounts
-    .filter((a) => !a.archived)
-    .reduce((s, a) => s + toByn(a.balance, a.currency, snap), 0);
-  const owed = snap.debts
-    .filter((d) => d.direction === 'owed' && d.remaining > 0)
-    .reduce((s, d) => s + toByn(d.remaining, d.currency, snap), 0);
-  const owe = snap.debts
-    .filter((d) => d.direction === 'owe' && d.remaining > 0)
-    .reduce((s, d) => s + toByn(d.remaining, d.currency, snap), 0);
-  return {
-    loadPct: incomes > 0 ? (out / incomes) * 100 : 0,
-    savingsRate: incomes > 0 ? ((incomes - out) / incomes) * 100 : 0,
-    runwayDays: dailyBurn > 0 ? free / dailyBurn : Infinity,
-    liquidityMonths: out > 0 ? assets / out : Infinity,
-    netWorthByn: assets + owed - owe,
-  };
+export function monthStats(S: State) {
+  const mk = NOWY + '-' + pad(NOWM + 1);
+  const evs = S.events.filter(e => e.date.startsWith(mk) && e.status !== 'skipped');
+  const inc = evs.filter(e => ['inc','income','debtin'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
+  const pay = evs.filter(e => ['pay','exp','debt'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
+  const env = S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0);
+  const leftDays = dim(NOWY, NOWM) - new Date().getDate() + 1;
+  const unpaid = S.events.filter(e => e.date.startsWith(mk) && e.date >= TODAY && e.status === 'pending' && ['pay','exp','debt'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
+  const free = liquid(S) - unpaid - env * leftDays / dim(NOWY, NOWM);
+  const burn = (pay + env) / dim(NOWY, NOWM);
+  return { inc, pay, env, free, load: inc ? Math.round((pay + env) / inc * 100) : 0, save: inc ? Math.round((inc - pay - env) / inc * 100) : 0, runway: burn > 0 ? Math.max(0, Math.round(free / burn)) : 999, liq: (pay + env) > 0 ? (liquid(S) / (pay + env)).toFixed(1) : '∞', worth: liquid(S) + goalsSum(S) + owedSum(S) - oweSum(S) };
 }
