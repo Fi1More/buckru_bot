@@ -1,4 +1,4 @@
-import type { State, EventItem, Currency } from '../types';
+import type { State, EventItem, Currency, Account } from '../types';
 import { mulberry } from './money';
 
 export const pad = (n: number) => String(n).padStart(2, '0');
@@ -29,14 +29,16 @@ export function signOf(S: State, e: EventItem): number {
     case 'debt': return -1;
     case 'debtin': return 1;
     case 'repay': return e.dir === 'owe' ? -1 : 1;
-    case 'trf': { const t = acc(S, e.to); const fg = a && a.type === 'goal', tg = t && t.type === 'goal'; return fg ? 1 : tg ? -1 : 0; }
+    case 'trf': { const t = acc(S, e.to); const fg = !!(a && a.type === 'goal'), tg = !!(t && t.type === 'goal'); return fg && tg ? 0 : fg ? 1 : tg ? -1 : 0; }
   }
   return 0;
 }
+// Перевод суммы из валюты события в валюту счёта (копейки, целые).
+const toAcc = (S: State, amt: number, from: Currency, a: Account) => (a.cur === from ? amt : Math.round(conv(S, amt, from, a.cur)));
 export function effect(S: State, e: EventItem, dir: number) {
   const a = acc(S, e.acc); if (!a) return;
-  if (e.kind === 'trf') { const t = acc(S, e.to); a.bal -= dir * e.amt; if (t) t.bal += dir * Math.round(conv(S, e.amt, e.cur, t.cur)); return; }
-  const s = signOf(S, e); if (s !== 0) a.bal += dir * s * e.amt;
+  if (e.kind === 'trf') { const t = acc(S, e.to); a.bal -= dir * toAcc(S, e.amt, e.cur, a); if (t) t.bal += dir * toAcc(S, e.amt, e.cur, t); return; }
+  const s = signOf(S, e); if (s !== 0) a.bal += dir * s * toAcc(S, e.amt, e.cur, a);
 }
 export const liquid = (S: State) => S.accounts.filter(a => !a.arch && a.type !== 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
 export const goalsSum = (S: State) => S.accounts.filter(a => !a.arch && a.type === 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
@@ -102,15 +104,59 @@ export function project(S: State, days = 45, runs = 500): Projection {
   let mi = 0; det.forEach((v, i) => { if (v < det[mi]) mi = i; });
   return { days, det, p10, p50, p90, marks, minIdx: mi, minVal: det[mi], minDate: addD(TODAY, mi), gap: Math.round(gap / runs * 100), zero: Math.round(zero / runs * 100), b0 };
 }
+export const isAnalyticsOut = (e: EventItem) => e.kind === 'pay' || e.kind === 'exp';
+export const isAnalyticsIn = (e: EventItem) => e.kind === 'inc' || e.kind === 'income';
+
 export function monthStats(S: State) {
   const mk = NOWY + '-' + pad(NOWM + 1);
   const evs = S.events.filter(e => e.date.startsWith(mk) && e.status !== 'skipped');
-  const inc = evs.filter(e => ['inc','income','debtin'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
-  const pay = evs.filter(e => ['pay','exp','debt'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
+  // Долги (debt/debtin/repay) НЕ участвуют в аналитике доходов и расходов.
+  const inc = evs.filter(isAnalyticsIn).reduce((s, e) => s + evBase(S, e), 0);
+  const pay = evs.filter(isAnalyticsOut).reduce((s, e) => s + evBase(S, e), 0);
   const env = S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0);
   const leftDays = dim(NOWY, NOWM) - new Date().getDate() + 1;
-  const unpaid = S.events.filter(e => e.date.startsWith(mk) && e.date >= TODAY && e.status === 'pending' && ['pay','exp','debt'].includes(e.kind)).reduce((s, e) => s + evBase(S, e), 0);
+  const unpaid = S.events.filter(e => e.date.startsWith(mk) && e.date >= TODAY && e.status === 'pending'
+    && (isAnalyticsOut(e) || e.kind === 'debt' || (e.kind === 'repay' && e.dir === 'owe')))
+    .reduce((s, e) => s + evBase(S, e), 0);
   const free = liquid(S) - unpaid - env * leftDays / dim(NOWY, NOWM);
   const burn = (pay + env) / dim(NOWY, NOWM);
-  return { inc, pay, env, free, load: inc ? Math.round((pay + env) / inc * 100) : 0, save: inc ? Math.round((inc - pay - env) / inc * 100) : 0, runway: burn > 0 ? Math.max(0, Math.round(free / burn)) : 999, liq: (pay + env) > 0 ? (liquid(S) / (pay + env)).toFixed(1) : '∞', worth: liquid(S) + goalsSum(S) + owedSum(S) - oweSum(S) };
+  const obligations = pay + env;
+  return {
+    inc, pay, env, free,
+    load: inc ? Math.round(obligations / inc * 100) : 0,
+    save: inc ? Math.round((inc - obligations) / inc * 100) : 0,
+    runway: burn > 0 ? Math.max(0, Math.round(free / burn)) : 999,
+    liq: obligations > 0 ? (liquid(S) / obligations).toFixed(1) : '∞',
+    worth: liquid(S) + goalsSum(S) + owedSum(S) - oweSum(S),
+  };
+}
+
+// История за 6 месяцев (включая текущий) из реальных событий: прошлые месяцы — только paid,
+// текущий — все запланированные (кроме skipped). Долги исключены.
+export function monthlyRows(S: State) {
+  const env = S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0);
+  const rows: { m: string; inc: number; out: number; env: number }[] = [];
+  const cur = NOWY + '-' + pad(NOWM + 1);
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(NOWY, NOWM - i, 1);
+    const m = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+    const evs = S.events.filter(e => e.date.startsWith(m) && e.status !== 'skipped' && (m === cur || e.status === 'paid'));
+    rows.push({
+      m,
+      inc: evs.filter(isAnalyticsIn).reduce((s, e) => s + evBase(S, e), 0),
+      out: evs.filter(isAnalyticsOut).reduce((s, e) => s + evBase(S, e), 0),
+      env,
+    });
+  }
+  return rows;
+}
+// Оценка net worth по месяцам: от текущего значения назад по чистому потоку месяцев.
+export function worthSeries(S: State, rows: { inc: number; out: number; env: number }[], worth: number) {
+  const vals: number[] = new Array(rows.length);
+  let w = worth;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    vals[i] = w;
+    w = w - (rows[i].inc - rows[i].out - rows[i].env);
+  }
+  return vals;
 }

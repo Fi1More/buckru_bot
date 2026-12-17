@@ -6,6 +6,10 @@ import Mascot from '../components/Mascot';
 
 export default function More() {
   const S = useStore();
+  const tgUser = (typeof window !== 'undefined' ? (window as any)?.Telegram?.WebApp?.initDataUnsafe?.user : null) || null;
+  const profName = tgUser ? ([tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || 'Профиль') : 'Мой профиль';
+  const profSub = tgUser?.username ? '@' + tgUser.username : 'личная бухгалтерия без бухгалтерии';
+  const profInitial = tgUser ? ((tgUser.first_name || tgUser.username || 'B')[0] || 'B').toUpperCase() : 'B';
   const Mi = ({ a, ic, bg, t, s, onClick }: { a?: string; ic: string; bg: string; t: string; s?: string; onClick?: () => void }) => (
     <div className="mi fu" onClick={onClick || (() => a && pushSheet(a))}>
       <div className="ic" style={{ background: bg }}>{ic}</div>
@@ -17,8 +21,8 @@ export default function More() {
     <div>
       <h1 className="pg fu">Ещё<small>справочники, настройки и данные</small></h1>
       <div className="card fu row" style={{ marginBottom: 12 }}>
-        <div className="catic" style={{ background: 'linear-gradient(135deg,#A855F7,#7C3AED)', color: '#fff', fontWeight: 900 }}>FM</div>
-        <div><div className="black">Fi1More</div><div className="xs mut">личная бухгалтерия без бухгалтерии</div></div>
+        <div className="catic" style={{ background: 'linear-gradient(135deg,#A855F7,#7C3AED)', color: '#fff', fontWeight: 900 }}>{profInitial}</div>
+        <div><div className="black">{profName}</div><div className="xs mut">{profSub}</div></div>
         <div className="sp" /><Mascot mood="happy" size={44} />
       </div>
       <div className="menu">
@@ -29,7 +33,7 @@ export default function More() {
         <Mi a="rates" ic="💱" bg="#DCFCE7" t="Курсы валют" s={'USD ' + S.rates.USD.toFixed(3) + ' · RUB ' + S.rates.RUB.toFixed(4)} />
         <Mi a="settings" ic="⚙️" bg="#EDE9FE" t="Настройки" s="пуши, подушка, модель, вид" />
         <Mi ic="📤" bg="#E0F2FE" t="Экспорт CSV" s="выгрузить операции" onClick={exportCsv} />
-        <Mi a="about" ic="👾" bg="#F1F0F5" t="О приложении" s="Buckly v1.1" />
+        <Mi a="about" ic="👾" bg="#F1F0F5" t="О приложении" s="Buckru v1.1" />
       </div>
     </div>
   );

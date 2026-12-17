@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 concurrency:
@@ -18,20 +18,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Materialize sources from bundle.md
-        run: |
-          if [ ! -f src/App.tsx ] || [ ! -f src/pages/Payments.tsx ]; then node extract.mjs bundle.md; fi
+          cache: npm
       - name: Install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
       - name: Build
         run: npm run build
-      - name: Commit materialized sources back
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git diff --cached --quiet || git commit -m "CI: materialize sources [skip ci]"
-          git push || true
       - uses: actions/configure-pages@v5
         with:
           enablement: true

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useStore, setTab, setSetting, closeSheet, pushSheet, undo } from '../store';
 import { short } from '../lib/money';
 import Mascot from './Mascot';
@@ -10,6 +10,15 @@ import { renderSheet } from '../sheets';
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const S = useStore();
   const top = S.sheets[S.sheets.length - 1];
+  // Telegram BackButton: закрывает верхнюю шторку.
+  useEffect(() => {
+    const bb = (window as any)?.Telegram?.WebApp?.BackButton;
+    if (!bb) return;
+    const onClick = () => { closeSheet(); };
+    if (top) bb.show?.(); else bb.hide?.();
+    bb.onClick?.(onClick);
+    return () => { bb.offClick?.(onClick); };
+  }, [!!top]);
   return (
     <div id="app">
       <header id="top">

@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 type Bindings = { DB: D1Database; ASSETS: Fetcher; TG_TOKEN?: string; TG_SECRET?: string };
 const app = new Hono<{ Bindings: Bindings }>();
 
-app.get('/api/health', (c) => c.json({ ok: true, service: 'buckly', stage: 1 }));
+app.get('/api/health', (c) => c.json({ ok: true, service: 'buckru', stage: 1 }));
 
 // Этап 6: initData HMAC-валидация, CRUD /api/*, webhook бота, cron-пуши.
 app.post('/api/telegram/webhook', async (c) => {

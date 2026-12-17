@@ -8,6 +8,19 @@ export default function Payments() {
   const [calY, setCalY] = useState(NOWY);
   const [calM, setCalM] = useState(NOWM);
   const [calSel, setCalSel] = useState(TODAY);
+  const hasAcc = S.accounts.some(a => !a.arch && a.type !== 'goal');
+  if (!S.events.length) return (
+    <div>
+      <h1 className="pg fu">Платежи<small>обязательства, доходы и разовые операции</small></h1>
+      <div className="card fu" style={{ textAlign: 'center', padding: '24px 16px' }}>
+        <div style={{ fontSize: 40, marginBottom: 6 }}>🗓️</div>
+        <div className="b" style={{ fontSize: 15 }}>Платежей пока нет</div>
+        <div className="sm mut" style={{ marginTop: 6, lineHeight: 1.6 }}>Добавь доходы и обязательные платежи — они появятся в календаре и списке, а Buckru построит прогноз.</div>
+        {!hasAcc && <button className="btn pri" style={{ marginTop: 14 }} onClick={() => pushSheet('onboard')}>🚀 Настроить за минуту</button>}
+        <button className={'btn ' + (hasAcc ? 'pri' : 'sec')} style={{ marginTop: 8 }} onClick={() => pushSheet('fab')}>+ Добавить операцию</button>
+      </div>
+    </div>
+  );
   const f = S.ui.filter;
   const chips: [string, string][] = [['all','Все'],['pay','Платежи'],['inc','Доходы'],['over','Просрочка'],['paid','Оплачено']];
   let evs = S.events.slice();

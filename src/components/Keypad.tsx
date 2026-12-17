@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { Currency } from '../types';
 import { CUR, calcExpr } from '../lib/money';
+import { haptic } from '../lib/feedback';
 const KEYS = ['7','8','9','⌫','4','5','6','+','1','2','3','−','.','0','×','÷'];
 export default function Keypad({ curs, initialCur, onDone, onError }: { curs?: Currency[]; initialCur?: Currency; onDone: (cents: number, cur: Currency) => void; onError?: () => void }) {
   const [expr, setExpr] = useState('');
@@ -8,6 +9,7 @@ export default function Keypad({ curs, initialCur, onDone, onError }: { curs?: C
   const [shake, setShake] = useState(false);
   const v = calcExpr(expr);
   const press = (k: string) => {
+    haptic('light');
     if (k === '⌫') setExpr(e => e.slice(0, -1));
     else if ('+-×÷−'.includes(k)) setExpr(e => { const last = e.slice(-1); if ('+-×÷−'.includes(last)) return e.slice(0, -1) + k; return e ? e + k : e; });
     else setExpr(e => e.length < 16 ? e + k : e);

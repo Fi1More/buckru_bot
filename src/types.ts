@@ -11,7 +11,7 @@ export interface EventItem { id: string; sch: string | null; kind: EventKind; na
 export interface Debt { id: string; dir: 'owe' | 'owed'; person: string; amt: number; rem: number; cur: Currency; due: string; note: string; hist: { date: string; amt: number }[]; }
 export interface Settings { base: Currency; push: string; early: boolean; view: 'cal' | 'list'; buffer: number; privacy: boolean; sound: boolean; spread: number; }
 export interface HistRow { m: string; inc: number; out: number; env: number; worth: number; }
-export interface UiState { filter: string; q: string; sort: string; }
+export interface UiState { filter: string; q: string; sort: string; lastAcc?: string | null; lastCat?: string | null; }
 export interface Sheet { kind: string; data: any; }
 export interface Toast { id: number; msg: string; undo: boolean; }
 export interface Draft { type: string; amt: number; cur: Currency; cat: string | null; acc: string | null; to: string | null; date: string; repeat: string; n: number; dir: 'owe' | 'owed'; person: string; name: string; note: string; editing: string | null; }
