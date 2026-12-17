@@ -18,9 +18,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Materialize sources from bundle.md (first run only)
+      - name: Materialize sources from bundle.md
         run: |
-          if [ ! -f src/App.tsx ]; then node extract.mjs bundle.md; fi
+          if [ ! -f src/App.tsx ] || [ ! -f src/pages/Payments.tsx ]; then node extract.mjs bundle.md; fi
       - name: Install
         run: npm install --no-audit --no-fund
       - name: Build
