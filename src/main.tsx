@@ -2,6 +2,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
+import './styles/safe-area.css';
+import { initTelegramViewport } from './lib/tg-viewport';
+
+initTelegramViewport();
 
 try {
   createRoot(document.getElementById('root')!).render(
