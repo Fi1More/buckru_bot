@@ -13,7 +13,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div id="app">
       <header id="top">
-        <div className="logo"><Mascot mood="happy" size={30} /><span>Buck<b>ly</b></span></div>
+        <div className="logo"><Mascot mood="happy" size={30} /><span>Buck<b>ru</b></span></div>
         <div className="sp" />
         {!navigator.onLine && <div id="offdot" className="on">⚡ офлайн{S.queue ? ' · ' + S.queue : ''}</div>}
         <button className="icobtn" title="звук" onClick={() => setSetting('sound', !S.settings.sound)}>{S.settings.sound ? <ISound size={17} /> : <IMute size={17} />}</button>
