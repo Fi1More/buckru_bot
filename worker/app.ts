@@ -37,8 +37,10 @@ export async function validateInitData(initData: string, botToken: string): Prom
 async function auth(req: Request, env: Env): Promise<number | null> {
   const h = req.headers.get('Authorization') || '';
   const raw = h.startsWith('tma ') ? h.slice(4) : (req.headers.get('X-Init-Data') || '');
-  if (!raw) return null;
-  return validateInitData(raw, env.BOT_TOKEN);
+  if (!raw) { console.warn('[buckru auth] no initData in headers'); return null; }
+  const uid = await validateInitData(raw, env.BOT_TOKEN);
+  if (!uid) { console.warn('[buckru auth] HMAC failed or auth_date too old'); return null; }
+  return uid;
 }
 
 /* ---------- D1 helpers ---------- */
