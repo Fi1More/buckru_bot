@@ -345,16 +345,3 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', wake);
   window.addEventListener('offline', wake);
 }
-
-// СИНК: подключаем мост фронт ↔ воркер. Сервер прав, если его updated_at новее.
-if (typeof window !== 'undefined') {
-  initSync({
-    getPayload: () => persistable(state),
-    apply: (snap, ts) => {
-      state = { ...state, ...snap, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
-      ensure(state, TODAY, addD(TODAY, 150));
-      persist(); notify();
-    },
-    notifyOffline: (m) => toast(m),
-  });
-}
