@@ -57,8 +57,8 @@ export function seed(): State {
     { id: uid(), sch: null, kind: 'debtin', debt: 'd2', name: 'Вернут: Коллега Саня', cat: 'c26', acc: 'a1', amt: 30000, cur: 'BYN', date: addD(TODAY, 15), status: 'pending', note: '' }
   );
   ensure(S, addD(TODAY, -200), addD(TODAY, 150));
-  // Мобильный (12-е) просрочен только в последнем прошедшем месяце, более старые — оплачены.
-  const mob = S.events.filter(e => e.sch === 's4').sort((a, b) => (a.date < b.date ? 1 : -1));
-  mob.slice(1).forEach(e => { e.status = 'paid'; e.paidAt = e.date; });
+  // Мобильный (12-е): оставляем неоплаченным только последнее прошедшее вхождение (одна просрочка), остальные — оплачены.
+  const mobPast = S.events.filter(e => e.sch === 's4' && e.date < TODAY).sort((a, b) => (a.date < b.date ? 1 : -1));
+  mobPast.slice(1).forEach(e => { e.status = 'paid'; e.paidAt = e.date; });
   return S;
 }

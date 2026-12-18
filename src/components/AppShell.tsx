@@ -36,12 +36,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <TabButton on={S.tab === 'ana'} label="Аналитика" onClick={() => setTab('ana')}><IChart /></TabButton>
         <TabButton on={S.tab === 'more'} label="Ещё" onClick={() => setTab('more')}><IMore /></TabButton>
       </nav>
-      <BottomSheet open={!!top} resetKey={top ? top.kind + ':' + S.sheets.length : ''} onClose={closeSheet}>
-        {top ? renderSheet(top, S) : null}
-      </BottomSheet>
+      <BottomSheet
+        open={!!top}
+        onClose={closeSheet}
+        layers={S.sheets.map((sh, i) => ({ key: i + ':' + sh.kind, node: renderSheet(sh, S) }))}
+      />
       <div id="toastRoot">
         {S.toasts.map(t => (
-          <div className="toast" key={t.id}><span>{t.msg}</span>{t.undo && <button onClick={undo}>Отменить</button>}</div>
+          <div className="toast" key={t.id}><span>{t.msg}</span>{t.undo && <button onClick={() => undo(t.id)}>Отменить</button>}</div>
         ))}
       </div>
     </div>

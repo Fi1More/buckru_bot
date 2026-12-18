@@ -25,7 +25,7 @@ export default function Payments() {
   const chips: [string, string][] = [['all','Все'],['pay','Платежи'],['inc','Доходы'],['over','Просрочка'],['paid','Оплачено']];
   let evs = S.events.slice();
   if (f === 'pay') evs = evs.filter(e => isOut(e));
-  if (f === 'inc') evs = evs.filter(e => !isOut(e));
+  if (f === 'inc') evs = evs.filter(e => !isOut(e) && e.kind !== 'trf');
   if (f === 'over') evs = evs.filter(e => e.status === 'pending' && e.date < TODAY);
   if (f === 'paid') evs = evs.filter(e => e.status === 'paid');
   const q = S.ui.q.trim().toLowerCase();
@@ -63,7 +63,7 @@ export default function Payments() {
               return (
                 <div key={i} className={'cd' + (ds === TODAY ? ' today' : '') + (ds === calSel ? ' sel' : '')} onClick={() => { setCalSel(ds); pushSheet('day', { d: ds }); }}>
                   {d}
-                  <div className="dots">{list.slice(0, 3).map((e, j) => <i key={j} style={{ background: isOut(e) ? (e.status === 'paid' ? '#16A34A' : e.date < TODAY ? '#EF4444' : '#7C3AED') : '#16A34A' }} />)}</div>
+                  <div className="dots">{list.slice(0, 3).map((e, j) => <i key={j} style={{ background: e.kind === 'trf' ? '#3B82F6' : isOut(e) ? (e.status === 'paid' ? '#16A34A' : e.date < TODAY ? '#EF4444' : '#7C3AED') : '#16A34A' }} />)}</div>
                 </div>
               );
             })}

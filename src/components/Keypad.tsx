@@ -3,7 +3,7 @@ import type { Currency } from '../types';
 import { CUR, calcExpr } from '../lib/money';
 import { haptic } from '../lib/feedback';
 const KEYS = ['7','8','9','⌫','4','5','6','+','1','2','3','−','.','0','×','÷'];
-export default function Keypad({ curs, initialCur, onDone, onError }: { curs?: Currency[]; initialCur?: Currency; onDone: (cents: number, cur: Currency) => void; onError?: () => void }) {
+export default function Keypad({ curs, initialCur, onDone, onError, allowZero }: { curs?: Currency[]; initialCur?: Currency; onDone: (cents: number, cur: Currency) => void; onError?: () => void; allowZero?: boolean }) {
   const [expr, setExpr] = useState('');
   const [cur, setCur] = useState<Currency>(initialCur || 'BYN');
   const [shake, setShake] = useState(false);
@@ -16,7 +16,8 @@ export default function Keypad({ curs, initialCur, onDone, onError }: { curs?: C
   };
   const done = () => {
     const val = calcExpr(expr);
-    if (!isFinite(val) || val <= 0) { setShake(true); setTimeout(() => setShake(false), 350); onError?.(); return; }
+    const ok = isFinite(val) && (allowZero ? val >= 0 : val > 0);
+    if (!ok) { setShake(true); setTimeout(() => setShake(false), 350); onError?.(); return; }
     onDone(Math.round(val * 100), cur);
   };
   return (

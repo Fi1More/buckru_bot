@@ -16,6 +16,8 @@ export const WD = ['пн','вт','ср','чт','пт','сб','вс'];
 export const toB = (S: State, c: number, cur: Currency) => (c || 0) * (S.rates[cur] || 1);
 export const fromB = (S: State, c: number, cur: Currency) => (c || 0) / (S.rates[cur] || 1);
 export const conv = (S: State, c: number, f: Currency, t: Currency) => (c || 0) * (S.rates[f] || 1) / (S.rates[t] || 1);
+// Сводные величины (free, liquid, долги, подушка) хранятся в BYN-копейках; для показа в базовой валюте пересчитываем.
+export const toBase = (S: State, cByn: number) => Math.round(fromB(S, cByn, S.settings.base));
 export const acc = (S: State, id: string | null | undefined) => S.accounts.find(a => a.id === id);
 export const cat = (S: State, id: string | null | undefined) => S.cats.find(c => c.id === id) || { id: 'x', name: 'Прочее', icon: '🗂️', color: '#8B87A0', kind: 'exp' as const, env: 0, arch: false };
 export const evBase = (S: State, e: EventItem) => toB(S, e.amt, e.cur);
@@ -66,6 +68,7 @@ export function ensure(S: State, from: string, to: string) {
     }
     for (const d of dates) {
       if (d < from || d > to) continue;
+      if (s.ex && s.ex.includes(d)) continue;
       const k = s.id + '|' + d; if (have.has(k)) continue; have.add(k);
       const past = d < TODAY;
       S.events.push({ id: Math.random().toString(36).slice(2, 10), sch: s.id, kind: s.kind === 'pay' ? 'pay' : 'inc', name: s.name, cat: s.cat, acc: s.acc, amt: s.amt, cur: s.cur, date: d, status: past ? (s.overdue ? 'pending' : 'paid') : 'pending', paidAt: past && !s.overdue ? d : null, note: '' });
@@ -79,7 +82,7 @@ export function regenFuture(S: State, sid: string) {
 
 export interface Projection { days: number; det: number[]; p10: number[]; p50: number[]; p90: number[]; marks: { i: number; up: boolean }[]; minIdx: number; minVal: number; minDate: string; gap: number; zero: number; b0: number; }
 export function project(S: State, days = 45, runs = 500): Projection {
-  ensure(S, TODAY, addD(TODAY, days + 2));
+  // События серий уже материализованы (ensure при загрузке/изменении расписаний) — не мутируем state во время рендера.
   const evs = S.events.filter(e => e.status === 'pending' && e.date <= addD(TODAY, days));
   const byDay = Array.from({ length: days }, () => 0); const marks: { i: number; up: boolean }[] = [];
   for (const e of evs) {
@@ -115,7 +118,9 @@ export function monthStats(S: State) {
   const pay = evs.filter(isAnalyticsOut).reduce((s, e) => s + evBase(S, e), 0);
   const env = S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0);
   const leftDays = dim(NOWY, NOWM) - new Date().getDate() + 1;
-  const unpaid = S.events.filter(e => e.date.startsWith(mk) && e.date >= TODAY && e.status === 'pending'
+  // Неоплаченные платежи до конца месяца, включая просроченные pending (они всё ещё должны быть оплачены).
+  const monthEnd = mk + '-' + pad(dim(NOWY, NOWM));
+  const unpaid = S.events.filter(e => e.date <= monthEnd && e.status === 'pending'
     && (isAnalyticsOut(e) || e.kind === 'debt' || (e.kind === 'repay' && e.dir === 'owe')))
     .reduce((s, e) => s + evBase(S, e), 0);
   const free = liquid(S) - unpaid - env * leftDays / dim(NOWY, NOWM);

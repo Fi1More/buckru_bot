@@ -55,10 +55,10 @@ export default function Analytics() {
       </div></div>
       <div className="sect fu">Куда уходит зарплата · {MON[NOWM]}</div>
       <div className="card fu">
-        {parts.length ? <div className="row" style={{ alignItems: 'flex-start', gap: 14 }}>
-          <DonutChart parts={parts} privacy={S.settings.privacy} />
-          <div className="legend" style={{ flex: 1 }}>{parts.map(p => <span className="lg" key={p.name}><i style={{ background: p.color }} />{p.icon} {p.name} · {short(cv(p.v), cur, S.settings.privacy)}</span>)}</div>
-        </div> : <div className="empty"><i>🫙</i>Расходов в этом месяце пока нет.</div>}
+        {parts.length ? (() => { const partsCur = parts.map(p => ({ ...p, v: cv(p.v) })); return <div className="row" style={{ alignItems: 'flex-start', gap: 14 }}>
+          <DonutChart parts={partsCur} privacy={S.settings.privacy} cur={cur} />
+          <div className="legend" style={{ flex: 1 }}>{partsCur.map(p => <span className="lg" key={p.name}><i style={{ background: p.color }} />{p.icon} {p.name} · {short(p.v, cur, S.settings.privacy)}</span>)}</div>
+        </div>; })() : <div className="empty"><i>🫙</i>Расходов в этом месяце пока нет.</div>}
       </div>
       <div className="sect fu">Прогноз · 90 дней</div>
       <div className="card fu"><ForecastChart S={S} pr={pr} />

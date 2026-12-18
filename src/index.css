@@ -67,6 +67,7 @@ label.fl{display:block;font-size:11px;font-weight:900;color:var(--mut);margin:12
 .fab{align-self:center;justify-self:center;width:58px;height:58px;margin-top:-26px;border-radius:50%;border:0;background:linear-gradient(135deg,var(--pri2),var(--pri) 60%,var(--mag));color:#fff;font-size:30px;font-weight:900;cursor:pointer;box-shadow:0 10px 26px rgba(124,58,237,.5),0 0 0 6px var(--bg);transition:transform .15s}
 .fab:active{transform:scale(.88) rotate(90deg)}
 #sheetRoot{position:absolute;inset:0;z-index:20}
+.sheetlayer{position:absolute;inset:0}
 .scrim{position:absolute;inset:0;background:rgba(27,20,48,.45);backdrop-filter:blur(3px);animation:scrimIn .25s both}
 @keyframes scrimIn{from{opacity:0}to{opacity:1}}
 .sheet{position:absolute;left:0;right:0;bottom:0;max-height:92%;overflow-y:auto;background:var(--bg);border-radius:26px 26px 0 0;padding:10px 16px calc(env(safe-area-inset-bottom) + 20px);box-shadow:0 -18px 60px rgba(27,20,48,.3);animation:sheetIn .3s cubic-bezier(.32,.72,.28,1) both}

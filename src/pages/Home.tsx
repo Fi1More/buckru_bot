@@ -1,6 +1,6 @@
 import React from 'react';
 import { useStore, pushSheet, setTab, loadDemo } from '../store';
-import { monthStats, project, liquid, goalsSum, owedSum, oweSum, TODAY, MON, NOWM, NOWY, pISO, MONS } from '../lib/finance';
+import { monthStats, project, liquid, goalsSum, owedSum, oweSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS } from '../lib/finance';
 import { money, short } from '../lib/money';
 import Mascot from '../components/Mascot';
 import { ForecastChart } from '../components/ForecastChart';
@@ -42,7 +42,7 @@ function HomeNoPlan({ S }: { S: ReturnType<typeof useStore> }) {
       <h1 className="pg fu">{MON[NOWM][0].toUpperCase() + MON[NOWM].slice(1)} {NOWY}<small>доживу до зарплаты — научно</small></h1>
       <div className="hero fu">
         <div className="lbl">На счетах сейчас</div>
-        <div className="val">{money(Math.round(liquid(S)), S.settings.base, S.settings.privacy)}</div>
+        <div className="val">{money(toBase(S, liquid(S)), S.settings.base, S.settings.privacy)}</div>
         <div className="sub">прогноз появится после первых доходов и платежей</div>
         <div className="masc"><Mascot mood="happy" size={74} /></div>
       </div>
@@ -62,7 +62,7 @@ export default function Home() {
   if (!S.accounts.some(a => !a.arch && a.type !== 'goal')) return <StartHome S={S} />;
   if (!S.events.length && !S.sch.length) return <HomeNoPlan S={S} />;
   const st = monthStats(S), pr = project(S, 45);
-  const buf = S.settings.buffer;
+  const buf = S.settings.buffer, base = S.settings.base;
   const gapNow = pr.minVal < 0 || pr.minVal < buf;
   const mood = pr.minVal < 0 ? 'broke' : (buf > 0 && pr.minVal < buf) ? 'worried' : 'happy';
   const upcoming = S.events.filter(e => e.status === 'pending' && e.date >= TODAY && ['pay','exp','debt'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 5);
@@ -72,13 +72,13 @@ export default function Home() {
       <h1 className="pg fu">{MON[NOWM][0].toUpperCase() + MON[NOWM].slice(1)} {NOWY}<small>доживу до зарплаты — научно</small></h1>
       <div className="hero fu" style={{ '--i': 1 } as React.CSSProperties}>
         <div className="lbl">Свободные деньги после всех платежей</div>
-        <div className="val">{money(Math.round(st.free), S.settings.base, S.settings.privacy)}</div>
-        <div className="sub">на счетах сейчас {short(liquid(S), S.settings.base, S.settings.privacy)} · цели {short(goalsSum(S), S.settings.base, S.settings.privacy)}</div>
+        <div className="val">{money(toBase(S, st.free), base, S.settings.privacy)}</div>
+        <div className="sub">на счетах сейчас {short(toBase(S, liquid(S)), base, S.settings.privacy)} · цели {short(toBase(S, goalsSum(S)), base, S.settings.privacy)}</div>
         <div className="masc"><Mascot mood={mood} size={74} /></div>
       </div>
       {gapNow
-        ? <div className="alert fu" style={{ '--i': 3 } as React.CSSProperties}>⚠️ <div>Кассовый разрыв: {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]} прогноз {short(pr.minVal, S.settings.base, S.settings.privacy)} — {buf > 0 ? 'ниже подушки ' + short(buf, S.settings.base, S.settings.privacy) : 'баланс уходит в минус'}.<div className="xs" style={{ fontWeight: 700, marginTop: 2 }}>{buf > 0 ? 'Вероятность просесть ниже подушки: ' + pr.gap + '% · ниже нуля: ' + pr.zero + '%' : 'Вероятность уйти в минус: ' + pr.zero + '%'}</div></div></div>
-        : <div className="alert ok fu" style={{ '--i': 3 } as React.CSSProperties}>✅ <div>До зарплаты дотягиваем. Минимум {short(pr.minVal, S.settings.base, S.settings.privacy)} {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]} — {buf > 0 ? 'подушка цела, лужа отменяется' : 'денег хватает'}.</div></div>}
+        ? <div className="alert fu" style={{ '--i': 3 } as React.CSSProperties}>⚠️ <div>Кассовый разрыв: {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]} прогноз {short(toBase(S, pr.minVal), base, S.settings.privacy)} — {buf > 0 ? 'ниже подушки ' + short(toBase(S, buf), base, S.settings.privacy) : 'баланс уходит в минус'}.<div className="xs" style={{ fontWeight: 700, marginTop: 2 }}>{buf > 0 ? 'Вероятность просесть ниже подушки: ' + pr.gap + '% · ниже нуля: ' + pr.zero + '%' : 'Вероятность уйти в минус: ' + pr.zero + '%'}</div></div></div>
+        : <div className="alert ok fu" style={{ '--i': 3 } as React.CSSProperties}>✅ <div>До зарплаты дотягиваем. Минимум {short(toBase(S, pr.minVal), base, S.settings.privacy)} {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]} — {buf > 0 ? 'подушка цела, лужа отменяется' : 'денег хватает'}.</div></div>}
       <div className="sect fu" style={{ '--i': 4 } as React.CSSProperties}>Прогноз баланса · 45 дней<span className="sp" /><span className="pill pur">P10–P90</span></div>
       <div className="card fu" style={{ '--i': 5 } as React.CSSProperties}>
         <ForecastChart S={S} pr={pr} />
@@ -95,16 +95,18 @@ export default function Home() {
       </div>
       <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Долги<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('debts')}>подробнее →</button></div>
       <div className="grid2 fu" style={{ '--i': 9 } as React.CSSProperties}>
-        <div className="card"><div className="sm mut b">Мне должны</div><div className="black" style={{ fontSize: 18, color: '#16A34A' }}>{short(owedSum(S), S.settings.base, S.settings.privacy)}</div></div>
-        <div className="card"><div className="sm mut b">Я должен</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{short(oweSum(S), S.settings.base, S.settings.privacy)}</div></div>
+        <div className="card"><div className="sm mut b">Мне должны</div><div className="black" style={{ fontSize: 18, color: '#16A34A' }}>{short(toBase(S, owedSum(S)), base, S.settings.privacy)}</div></div>
+        <div className="card"><div className="sm mut b">Я должен</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{short(toBase(S, oweSum(S)), base, S.settings.privacy)}</div></div>
       </div>
       <div className="sect fu" style={{ '--i': 10 } as React.CSSProperties}>Копилки<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('goals')}>все →</button></div>
       <div className="fu" style={{ '--i': 11 } as React.CSSProperties}>
         {goals.map(g => {
           const p = Math.min(100, Math.round(g.bal / (g.target || 1) * 100));
+          const balBase = Math.round(conv(S, g.bal, g.cur, base));
+          const targetBase = Math.round(conv(S, g.target || 0, g.cur, base));
           return (
             <div className="card" key={g.id} style={{ marginBottom: 8, cursor: 'pointer' }} onClick={() => pushSheet('goal', { id: g.id })}>
-              <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(g.bal, g.cur, S.settings.privacy)} из {money(g.target || 0, g.cur, S.settings.privacy)}</div></div><div className="black" style={{ color: 'var(--vio)' }}>{p}%</div></div>
+              <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(balBase, base, S.settings.privacy)} из {money(targetBase, base, S.settings.privacy)}</div></div><div className="black" style={{ color: 'var(--vio)' }}>{p}%</div></div>
               <div className="prog" style={{ marginTop: 10 }}><i style={{ width: p + '%' }} /></div>
             </div>
           );

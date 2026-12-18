@@ -1,7 +1,8 @@
 import React from 'react';
+import type { Currency } from '../types';
 import type { State } from '../types';
 import type { Projection } from '../lib/finance';
-import { TODAY, addD, pISO, MONS } from '../lib/finance';
+import { TODAY, addD, pISO, MONS, toBase } from '../lib/finance';
 import { short } from '../lib/money';
 
 export function ForecastChart({ S, pr }: { S: State; pr: Projection }) {
@@ -23,11 +24,11 @@ export function ForecastChart({ S, pr }: { S: State; pr: Projection }) {
       <path d={corr} fill="rgba(124,58,237,.14)" />
       {mn < 0 && mx > 0 && <line x1={L} x2={W - R} y1={zy} y2={zy} stroke="#EF4444" strokeWidth="1" strokeDasharray="3 4" opacity=".5" />}
       <line x1={L} x2={W - R} y1={by} y2={by} stroke="#F59E0B" strokeWidth="1.4" strokeDasharray="5 4" />
-      <text x={W - R} y={by - 4} fontSize="9" fontWeight="800" fill="#B45309" textAnchor="end">подушка {short(S.settings.buffer, S.settings.base, S.settings.privacy)}</text>
+      <text x={W - R} y={by - 4} fontSize="9" fontWeight="800" fill="#B45309" textAnchor="end">подушка {short(toBase(S, S.settings.buffer), S.settings.base, S.settings.privacy)}</text>
       <path d={line} fill="none" stroke="url(#flg)" strokeWidth="2.6" strokeLinecap="round" />
       {pr.marks.map((m, i) => <circle key={i} cx={x(m.i)} cy={y(pr.p50[m.i])} r="3.4" fill={m.up ? '#16A34A' : '#EF4444'} stroke="#fff" strokeWidth="1.4" />)}
       <circle cx={x(mi)} cy={y(pr.p50[mi])} r="4.6" fill={pr.minVal < S.settings.buffer ? '#EF4444' : '#7C3AED'} stroke="#fff" strokeWidth="2" />
-      <text x={mxX} y={myY} fontSize="10" fontWeight="900" fill={pr.minVal < S.settings.buffer ? '#B91C1C' : '#6D28D9'} textAnchor="middle">мин {short(pr.minVal, S.settings.base, S.settings.privacy)} · {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]}</text>
+      <text x={mxX} y={myY} fontSize="10" fontWeight="900" fill={pr.minVal < S.settings.buffer ? '#B91C1C' : '#6D28D9'} textAnchor="middle">мин {short(toBase(S, pr.minVal), S.settings.base, S.settings.privacy)} · {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]}</text>
       {[0, Math.floor(n / 2), n - 1].map(i => { const d = pISO(addD(TODAY, i)); return <text key={i} x={x(i)} y={H - 6} fontSize="9" fontWeight="800" fill="#8B87A0" textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{d.getDate()} {MONS[d.getMonth()]}</text>; })}
     </svg>
   );
@@ -58,13 +59,13 @@ export function BarsChart({ rows }: { rows: { m: string; inc: number; out: numbe
     </svg>
   );
 }
-export function DonutChart({ parts, privacy }: { parts: { name: string; icon: string; color: string; v: number }[]; privacy: boolean }) {
+export function DonutChart({ parts, privacy, cur = 'BYN' }: { parts: { name: string; icon: string; color: string; v: number }[]; privacy: boolean; cur?: Currency }) {
   const total = parts.reduce((s, p) => s + p.v, 0) || 1, r = 52, C = 2 * Math.PI * r; let off = 0;
   return (
     <svg viewBox="0 0 140 140" style={{ width: 132, height: 132, flex: 'none' }}>
       {parts.map(p => { const f = p.v / total; const el = <circle key={p.name} r={r} cx="70" cy="70" fill="none" stroke={p.color} strokeWidth="17" strokeDasharray={`${(f * C).toFixed(2)} ${C.toFixed(2)}`} strokeDashoffset={(-off * C).toFixed(2)} transform="rotate(-90 70 70)" />; off += f; return el; })}
       <circle r="34" cx="70" cy="70" fill="#fff" />
-      <text x="70" y="66" textAnchor="middle" fontSize="13" fontWeight="900" fill="#1B1430">{short(total, 'BYN', privacy)}</text>
+      <text x="70" y="66" textAnchor="middle" fontSize="13" fontWeight="900" fill="#1B1430">{short(total, cur, privacy)}</text>
       <text x="70" y="82" textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#8B87A0">в месяц</text>
     </svg>
   );
