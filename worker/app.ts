@@ -9,6 +9,9 @@ export { validateSnapshot, SNAPSHOT_MAX_BYTES };
 
 const PROD_ORIGIN = 'https://fi1more.github.io';
 const DEV_ORIGIN = 'http://localhost:5173';
+const PAGES_ORIGIN = 'https://buckru.pages.dev';
+// Preview-деплои Pages: https://<hash>.buckru.pages.dev
+const PAGES_PREVIEW = /^https:\/\/[a-z0-9-]+\.buckru\.pages\.dev$/;
 
 type CorsHeaders = Record<string, string>;
 
@@ -23,6 +26,8 @@ function allowedOrigin(req: Request, env: Env, url: URL): string | null {
   const origin = req.headers.get('Origin');
   if (!origin) return null;
   if (origin === PROD_ORIGIN) return origin;
+  if (origin === PAGES_ORIGIN) return origin;
+  if (PAGES_PREVIEW.test(origin)) return origin;
   if (origin === DEV_ORIGIN && isDevMode(env, url)) return origin;
   return null;
 }
@@ -81,9 +86,9 @@ function hexToBytes(hex: string): Uint8Array | null {
   return out;
 }
 
-// Возвращает Telegram user.id или null. Никаких альтернативных вариантов подписи:
-// только официальный data-check-string (все поля кроме hash, включая signature),
-// отсортированный по ключу, и проверка через crypto.subtle.verify (constant-time).
+// Возвращает Telegram user.id или null. Только официальный data-check-string
+// (все поля кроме hash, включая signature), сортировка по ключу,
+// проверка через crypto.subtle.verify (constant-time).
 export async function validateInitData(
   initData: string,
   botToken: string
@@ -127,18 +132,14 @@ export async function validateInitData(
       false,
       ['verify']
     );
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      verifyKey,
-      sig,
-      enc.encode(dataCheck)
-    );
+    const valid = await crypto.subtle.verify('HMAC', verifyKey, sig, enc.encode(dataCheck));
     if (!valid) return null;
 
     const authRaw = params.get('auth_date') || '';
     if (!/^\d{1,12}$/.test(authRaw)) return null;
     const authDate = Number(authRaw);
     if (!Number.isSafeInteger(authDate) || authDate <= 0) return null;
+
     const nowSec = Math.floor(Date.now() / 1000);
     if (nowSec - authDate > MAX_AUTH_AGE_SEC) return null;
     if (authDate - nowSec > MAX_FUTURE_SKEW_SEC) return null;
@@ -214,6 +215,7 @@ async function readBodyText(req: Request, maxBytes: number): Promise<string> {
     if (Number.isFinite(n) && n > maxBytes) throw new BodyTooLargeError();
   }
   if (!req.body) return '';
+
   const reader = req.body.getReader();
   let total = 0;
   const chunks: Uint8Array[] = [];
@@ -240,6 +242,7 @@ async function readBodyText(req: Request, maxBytes: number): Promise<string> {
       /* ignore */
     }
   }
+
   const buf = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {
@@ -307,8 +310,7 @@ function memoryAllow(fullKey: string, limit: number, periodMs: number): boolean 
 }
 
 // Штатный Cloudflare Rate Limiting binding, если он настроен на аккаунте.
-// Без binding используется изолированный in-memory fallback (защита от всплесков
-// внутри инстанса; строгий распределённый лимит даёт binding/правила Cloudflare).
+// Без binding используется изолированный in-memory fallback.
 async function allowRequest(env: Env, rule: RateRule, subject: string): Promise<boolean> {
   const key = `${rule.name}:${subject}`;
   if (env.RATE_LIMITER) {
@@ -360,6 +362,7 @@ export function validateTgUpdate(update: unknown): update is TgUpdate {
   ) {
     return false;
   }
+
   let hasPayload = false;
 
   if (u.message !== undefined) {
@@ -437,7 +440,6 @@ export async function readSnap(
   )
     .bind(uid)
     .first<{ json: string; updated_at: string }>();
-
   if (!row) return null;
   try {
     return { snap: JSON.parse(row.json), updated_at: row.updated_at };
