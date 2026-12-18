@@ -256,13 +256,25 @@ function AccFormSheet({ S, data }: { S: State; data: any }) {
   const [type, setType] = useState<AccountType>(data.forceType || a?.type || 'card');
   const [bal, setBal] = useState(a?.bal || 0);
   const [target, setTarget] = useState(a?.target || 0);
+  // Правка баланса/цели существующего счёта из клавиатуры сохраняется сразу (и уходит в синк),
+  // чтобы «Баланс обновлён» не был ложным, даже если форму закрыть без «Сохранить».
+  const balSaved = !!a && cur === a.cur;
+  const targetSaved = !!a && cur === a.cur && type === 'goal' && a.type === 'goal';
+  const applyBal = (c: number) => {
+    setBal(c);
+    if (balSaved) update(s => { const x = s.accounts.find(y => y.id === a!.id); if (x) x.bal = c; });
+  };
+  const applyTarget = (c: number) => {
+    setTarget(c);
+    if (targetSaved) update(s => { const x = s.accounts.find(y => y.id === a!.id); if (x) x.target = c; });
+  };
   return (
     <><Head t={a ? 'Счёт' : 'Новый счёт'} />
       <label className="fl">Название</label><input className="inp" value={name} placeholder="Карта Priorbank" onChange={e => setName(e.target.value)} />
       <label className="fl">Валюта</label><Seg opts={[['BYN','BYN'],['USD','USD'],['RUB','RUB']]} val={cur} on={v => { const nc = v as Currency; if (nc === cur) return; const k = (S.rates[cur] || 1) / (S.rates[nc] || 1); setBal(Math.round(bal * k)); setTarget(Math.round(target * k)); setCur(nc); }} />
       <label className="fl">Тип</label><Seg opts={[['card','💳 Карта'],['cash','💵 Наличные'],['goal','🎯 Копилка']]} val={type} on={v => setType(v as AccountType)} />
-      <label className="fl">Баланс</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Баланс · ' + cur, curs: [cur], cur, allowZero: true, okToast: 'Баланс обновлён', cb: (c: number) => setBal(c) })}>{money(bal, cur, S.settings.privacy)}</button>
-      {type === 'goal' && <><label className="fl">Цель</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Цель копилки · ' + cur, curs: [cur], cur, okToast: 'Цель обновлена', cb: (c: number) => setTarget(c) })}>{money(target, cur, S.settings.privacy)}</button></>}
+      <label className="fl">Баланс</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Баланс · ' + cur, curs: [cur], cur, allowZero: true, okToast: balSaved ? 'Баланс обновлён' : 'Баланс в черновике — нажми «Сохранить»', cb: applyBal })}>{money(bal, cur, S.settings.privacy)}</button>
+      {type === 'goal' && <><label className="fl">Цель</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Цель копилки · ' + cur, curs: [cur], cur, okToast: targetSaved ? 'Цель обновлена' : 'Цель в черновике — нажми «Сохранить»', cb: applyTarget })}>{money(target, cur, S.settings.privacy)}</button></>}
       <div style={{ height: 14 }} />
       <button className="btn pri" onClick={() => {
         const otherNonGoal = S.accounts.some(y => !y.arch && y.type !== 'goal' && y.id !== a?.id);
