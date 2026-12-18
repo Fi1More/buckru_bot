@@ -1,6 +1,5 @@
 # Buckru 💜
 
-
 Telegram Mini App для личных финансов: показывает, сколько ты платишь и когда, сколько получаешь, и сколько останется. Предупреждает, если деньги заканчиваются раньше зарплаты, и напоминает об оплатах через бота.
 
 **Приложение:** https://fi1more.github.io/buckru_bot/ — открывается кнопкой Mini App в диалоге с ботом.
@@ -86,4 +85,140 @@ Telegram ──► Mini App (GitHub Pages)
 ```
 src/
   main.tsx, App.tsx        точка входа, оболочка, вкладки, шторки
-  store.ts                
+  store.ts                 стор, доменные операции, undo, синк-хуки
+  sheets.tsx               bottom-sheet'ы (формы, клавиатура, настройки)
+  types.ts                 доменные типы
+  index.css                дизайн-система
+  pages/                   Home, Payments, Analytics, More
+  components/              Keypad, ForecastChart, EvRow, Mascot, icons…
+  lib/
+    finance.ts             календарь, конверты, прогноз, Монте-Карло
+    money.ts               форматирование сумм
+    api.ts                 синк с воркером
+    feedback.ts            звук оплаты и хаптика
+    tg-viewport.ts         safe area и viewport Telegram
+    demoData.ts            справочник категорий и демо-сценарий
+  styles/safe-area.css
+
+worker/
+  index.ts                 fetch + scheduled
+  app.ts                   роутер, авторизация, запись снапшота
+  telegram.ts              webhook, команды, callback_query
+  cron.ts                  пуши по расписанию
+  validate.ts              runtime-валидация снапшота
+  types.ts
+
+migrations/                D1-миграции
+.github/workflows/         deploy.yml (Pages), deploy-worker.yml (Worker)
+wrangler.toml
+```
+
+---
+
+## Быстрый старт
+
+```bash
+npm ci
+npm run dev          # http://localhost:5173
+npm run typecheck    # tsc по приложению и воркеру
+npm run build
+```
+
+В браузере приложение работает в локальном режиме — Telegram-специфика (initData, хаптика, safe area) отключается автоматически. Полный цикл проверяется внутри Telegram.
+
+### Воркер локально
+
+```bash
+npx wrangler dev
+npx wrangler d1 migrations apply <db-name> --local
+```
+
+---
+
+## Деплой
+
+### 1. Фронтенд → GitHub Pages
+
+Пуш в `main` запускает `deploy.yml`: `npm ci` → аудит → `typecheck` → `build` → Pages.
+
+### 2. Воркер → Cloudflare
+
+Пуш в `main` при изменениях в `worker/`, `wrangler.toml`, `migrations/` запускает `deploy-worker.yml`: миграции D1 → деплой воркера.
+
+**Секреты воркера** (Cloudflare → Workers → Settings → Variables and Secrets, тип *Secret*):
+
+| Имя | Что это |
+|---|---|
+| `BOT_TOKEN` | токен бота из BotFather |
+| `WEBHOOK_SECRET` | произвольная длинная строка для проверки вебхука |
+
+**Секреты репозитория** (GitHub → Settings → Secrets → Actions):
+
+| Имя | Что это |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | токен с правами Workers Scripts Edit, D1 Edit, KV Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | ID аккаунта Cloudflare |
+
+Домен воркера прописывается в `src/lib/api.ts`, имя базы и привязки — в `wrangler.toml`.
+
+### 3. Регистрация вебхука
+
+```
+https://api.telegram.org/bot<BOT_TOKEN>/setWebhook
+  ?url=https://<your-worker>.workers.dev/api/telegram/webhook
+  &secret_token=<WEBHOOK_SECRET>
+```
+
+Проверка: `getWebhookInfo` должен показать ваш URL и `pending_update_count: 0`.
+
+---
+
+## API
+
+Все `/api/*` кроме `health`, `rates` и `webhook` требуют заголовок `Authorization: tma <initData>`.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/health` | живость сервиса |
+| GET | `/api/snapshot` | снапшот пользователя |
+| PUT | `/api/snapshot` | запись снапшота |
+| POST | `/api/events/:id/pay` | отметить оплаченным |
+| POST | `/api/events/:id/skip` | пропустить в этом месяце |
+| GET | `/api/rates` | курсы |
+| POST | `/api/telegram/webhook` | апдейты Telegram |
+
+---
+
+## Безопасность
+
+- `initData` проверяется по официальному алгоритму Telegram (Web Crypto, сравнение за константное время), только из заголовка `Authorization`. Возраст `auth_date` ограничен.
+- Снапшот проходит runtime-валидацию: типы, валюты, даты, целые копейки, лимиты размеров и проверка внутренних ссылок.
+- CORS ограничен прод- и dev-origin, без wildcard.
+- Вебхук проверяет секретный заголовок, размер и структуру `Update`.
+- Лимиты размера тела запроса и rate limiting на API и вебхуке.
+- Секреты только в GitHub Secrets и секретах воркера; `.env*` и `.dev.vars*` в `.gitignore`. В клиентский бандл секреты не попадают.
+
+Нашли уязвимость — напишите в личные сообщения через GitHub, не в публичные issues.
+
+---
+
+## Планы
+
+- Офлайн-режим: IndexedDB-кэш и очередь мутаций.
+- Схлопывание повторяющихся платежей в списке и свайп-удаление серии.
+- Улучшение схемы БД для многопользовательского режима.
+- Финмодель фазы 2: сглаживание по истории, сезонность, стресс-сценарии.
+- Распределённый rate limiting на уровне платформы.
+
+---
+
+## Конвенции
+
+- Даты `YYYY-MM-DD`, таймзона `Europe/Minsk`.
+- Суммы — только целые minor units (копейки).
+- Сводные агрегаты хранятся в BYN-копейках и показываются в базовой валюте пользователя; суммы конкретных счетов и событий — в их собственной валюте.
+- Пустой старт без предустановленных данных; демо-сценарий — только по явной кнопке.
+
+---
+
+Личный проект. Исходники открыты для ознакомления.
