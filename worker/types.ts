@@ -12,12 +12,18 @@ export interface KVStore {
   get(k: string): Promise<string | null>;
   put(k: string, v: string, o?: { expirationTtl?: number }): Promise<void>;
 }
+export interface RateLimitBinding {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
+}
 export interface Env {
   DB: SqlDB;
   KV: KVStore;
   BOT_TOKEN: string;
   WEBHOOK_SECRET: string;
   APP_URL: string;
+  // Опционально: штатный Cloudflare Rate Limiting binding и признак окружения.
+  RATE_LIMITER?: RateLimitBinding;
+  ENVIRONMENT?: string;
 }
 export interface Ctx { waitUntil(p: Promise<unknown>): void; }
 export type Snap = any;

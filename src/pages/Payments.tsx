@@ -70,7 +70,7 @@ export default function Payments() {
           </div>
         </div>
       )}
-      <div className="search fu">🔍<input placeholder="Поиск по названию…" value={S.ui.q} onChange={e => setUi({ q: e.target.value })} /></div>
+      <div className="search fu">🔍<input maxLength={200} placeholder="Поиск по названию…" value={S.ui.q} onChange={e => setUi({ q: e.target.value })} /></div>
       <div className="chips fu">
         {chips.map(c => <button key={c[0]} className={'chip' + (f === c[0] ? ' on' : '')} onClick={() => setUi({ filter: c[0] })}>{c[1]}</button>)}
         <select className="sel" style={{ width: 'auto', padding: '6px 8px', fontSize: 12 }} value={S.ui.sort} onChange={e => setUi({ sort: e.target.value })}>

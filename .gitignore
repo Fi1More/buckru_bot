@@ -4,6 +4,7 @@ build/
 .vite/
 .wrangler/
 .dev.vars
+.dev.vars.*
 *.local
 .env
 .env.*

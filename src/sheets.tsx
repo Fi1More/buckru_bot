@@ -100,7 +100,7 @@ function DraftSheet({ S, data }: { S: State; data: any }) {
       {d.type === 'debt' && <>
         <label className="fl">Направление</label>
         <Seg opts={[['owe', 'Я должен'], ['owed', 'Мне должны']]} val={d.dir} on={v => set({ dir: v as 'owe' | 'owed' })} />
-        <label className="fl">Кому / кто</label><input className="inp" placeholder="Имя" value={d.person} onChange={e => set({ person: e.target.value })} />
+        <label className="fl">Кому / кто</label><input className="inp" maxLength={200} placeholder="Имя" value={d.person} onChange={e => set({ person: e.target.value })} />
       </>}
       <label className="fl">{d.type === 'trf' ? 'Со счёта' : 'Счёт'}</label>
       <select className="sel" value={curAcc || ''} onChange={e => set({ acc: e.target.value, to: d.type === 'trf' && d.to === e.target.value ? null : d.to })}>
@@ -114,14 +114,14 @@ function DraftSheet({ S, data }: { S: State; data: any }) {
         </select>
         <div className="xs mut" style={{ marginTop: 6 }}>Получит: {money(Math.round(d.amt * (S.rates[d.cur] || 1) / (S.rates[toCur] || 1)), toCur, S.settings.privacy)} по текущему курсу</div>
       </>}
-      <label className="fl">Название</label><input className="inp" placeholder={needCat ? cat(S, curCat).name : (d.type === 'trf' ? 'Перевод' : 'необязательно')} value={d.name} onChange={e => set({ name: e.target.value })} />
+      <label className="fl">Название</label><input className="inp" maxLength={200} placeholder={needCat ? cat(S, curCat).name : (d.type === 'trf' ? 'Перевод' : 'необязательно')} value={d.name} onChange={e => set({ name: e.target.value })} />
       <label className="fl">{d.type === 'debt' ? 'Вернуть до' : 'Дата'}</label><input className="inp" type="date" value={d.date} onChange={e => set({ date: e.target.value || TODAY })} />
       {['pay', 'inc'].includes(d.type) && <>
         <label className="fl">Повтор</label>
         <Seg opts={[['o', 'Разово'], ['m', 'Ежемес.'], ['n', 'Каждые N'], ['y', 'Ежегод.']]} val={d.repeat} on={v => set({ repeat: v })} />
         {d.repeat === 'n' && <><label className="fl">Каждые N месяцев</label><input className="inp" type="number" min={2} max={12} value={d.n} onChange={e => set({ n: +e.target.value || 2 })} /></>}
       </>}
-      <label className="fl">Заметка</label><input className="inp" placeholder="необязательно" value={d.note} onChange={e => set({ note: e.target.value })} />
+      <label className="fl">Заметка</label><input className="inp" maxLength={1000} placeholder="необязательно" value={d.note} onChange={e => set({ note: e.target.value })} />
       <div style={{ height: 14 }} />
       <button className="btn pri" onClick={() => {
         if (!eff.amt || eff.amt <= 0) { toast('Сумма должна быть больше нуля'); return; }
@@ -285,7 +285,7 @@ function AccFormSheet({ S, data }: { S: State; data: any }) {
   };
   return (
     <><Head t={a ? 'Счёт' : 'Новый счёт'} />
-      <label className="fl">Название</label><input className="inp" value={name} placeholder="Карта Priorbank" onChange={e => setName(e.target.value)} />
+      <label className="fl">Название</label><input className="inp" maxLength={200} value={name} placeholder="Карта Priorbank" onChange={e => setName(e.target.value)} />
       <label className="fl">Валюта</label><Seg opts={[['BYN', 'BYN'], ['USD', 'USD'], ['RUB', 'RUB']]} val={cur} on={v => { const nc = v as Currency; if (nc === cur) return; const k = (S.rates[cur] || 1) / (S.rates[nc] || 1); setBal(Math.round(bal * k)); setTarget(Math.round(target * k)); setCur(nc); }} />
       <label className="fl">Тип</label><Seg opts={[['card', '💳 Карта'], ['cash', '💵 Наличные'], ['goal', '🎯 Копилка']]} val={type} on={v => setType(v as AccountType)} />
       <label className="fl">Баланс</label>
@@ -341,7 +341,7 @@ function CatFormSheet({ S, data }: { S: State; data: any }) {
   const [env, setEnv] = useState(c?.env || 0);
   return (
     <><Head t={c ? 'Категория' : 'Новая категория'} />
-      <label className="fl">Название</label><input className="inp" value={name} onChange={e => setName(e.target.value)} />
+      <label className="fl">Название</label><input className="inp" maxLength={200} value={name} onChange={e => setName(e.target.value)} />
       <label className="fl">Иконка (эмодзи)</label><input className="inp" value={icon} maxLength={4} onChange={e => setIcon(e.target.value)} />
       <label className="fl">Тип</label><Seg opts={[['exp', 'Расход'], ['inc', 'Доход']]} val={kind} on={v => setKind(v as 'exp' | 'inc')} />
       <label className="fl">Конверт на месяц (0 = нет)</label><button className="btn sec" onClick={() => pushSheet('keypad', { title: 'Конверт на месяц · BYN', curs: ['BYN'], cur: 'BYN', allowZero: true, okToast: 'Конверт обновлён', cb: (x: number) => setEnv(x) })}>{money(env, 'BYN', S.settings.privacy)}</button>
@@ -387,7 +387,7 @@ function RatesSheet({ S }: { S: State }) {
   const [val, setVal] = useState('');
   const save = (c: Currency) => {
     const v = parseFloat(val.replace(',', '.').replace(/\s/g, ''));
-    if (!isFinite(v) || v <= 0) { toast('Впиши курс больше нуля'); return; }
+    if (!isFinite(v) || v < 0.0001 || v > 1000) { toast('Курс должен быть от 0.0001 до 1000'); return; }
     rateSet(c, v);
     setEdit(null);
   };
@@ -419,7 +419,7 @@ function SettingsSheet({ S }: { S: State }) {
   return (
     <><Head t="Настройки" />
       <div className="card"><div className="sect" style={{ margin: '0 0 4px' }}>🔔 Уведомления</div>
-        <Row t="Время пуша" s="бот пришлёт платежи дня"><input type="time" value={st.push} onChange={e => setSetting('push', e.target.value)} /></Row>
+        <Row t="Время пуша" s="бот пришлёт платежи дня"><input type="time" value={st.push} onChange={e => setSetting('push', e.target.value || '09:00')} /></Row>
         <Row t="Раннее напоминание" s="за день: «Завтра необходимо оплатить…»"><Sw on={st.early} onClick={() => setSetting('early', !st.early)} /></Row>
         <button className="btn sec sm" style={{ marginTop: 10 }} onClick={() => pushSheet('bot')}>📨 Тест пуша бота</button>
       </div>
@@ -557,7 +557,7 @@ function OnboardSheet({ S }: { S: State }) {
   const renderItem = (kind: 'inc' | 'pay', w: WItem) => (
     <div className="card" key={w.key} style={{ marginBottom: 8 }}>
       <div className="row">
-        <input className="inp" style={{ flex: 1, width: 'auto', minWidth: 0 }} placeholder={kind === 'inc' ? 'Название дохода' : 'Название платежа'} value={w.name} onChange={e => updItem(kind, w.key, { name: e.target.value })} />
+        <input className="inp" maxLength={200} style={{ flex: 1, width: 'auto', minWidth: 0 }} placeholder={kind === 'inc' ? 'Название дохода' : 'Название платежа'} value={w.name} onChange={e => updItem(kind, w.key, { name: e.target.value })} />
         <button className="icobtn" title="Убрать" onClick={() => delItem(kind, w.key)}>✕</button>
       </div>
       <div className="row" style={{ marginTop: 8 }}>
@@ -582,7 +582,7 @@ function OnboardSheet({ S }: { S: State }) {
       {accs.map(w => (
         <div className="card" key={w.key} style={{ marginBottom: 8 }}>
           <div className="row">
-            <input className="inp" style={{ flex: 1, width: 'auto', minWidth: 0 }} placeholder="Название: Карта, Наличные…" value={w.name} onChange={e => setAcc(w.key, { name: e.target.value })} />
+            <input className="inp" maxLength={200} style={{ flex: 1, width: 'auto', minWidth: 0 }} placeholder="Название: Карта, Наличные…" value={w.name} onChange={e => setAcc(w.key, { name: e.target.value })} />
             {accs.length > 1 && <button className="icobtn" title="Убрать" onClick={() => delAcc(w.key)}>✕</button>}
           </div>
           <div style={{ height: 8 }} />

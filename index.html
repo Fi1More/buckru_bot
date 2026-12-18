@@ -24,7 +24,18 @@ window.__diagPaint = function (title) {
   var res = [];
   try { res = performance.getEntriesByType('resource').map(function (r) { return (r.responseStatus || '???') + ' ' + r.name; }); } catch (e) {}
   var d = document.createElement('div'); d.id = 'bootdiag';
-  d.innerHTML = '<b>BUCKRU BOOT DIAG</b>\n' + title + '\n\nURL: ' + location.href + '\nBASE: ' + document.baseURI + '\nUA: ' + navigator.userAgent + '\n\nERRORS:\n' + (window.__diag.errors.join('\n') || '(none)') + '\n\nRESOURCES (status url):\n' + (res.join('\n') || '(none)');
+  var head = document.createElement('b');
+  head.textContent = 'BUCKRU BOOT DIAG';
+  d.appendChild(head);
+  var parts = [
+    '\n' + String(title),
+    '\n\nURL: ' + String(location.href),
+    '\nBASE: ' + String(document.baseURI),
+    '\nUA: ' + String(navigator.userAgent),
+    '\n\nERRORS:\n' + (window.__diag.errors.map(String).join('\n') || '(none)'),
+    '\n\nRESOURCES (status url):\n' + (res.join('\n') || '(none)')
+  ];
+  d.appendChild(document.createTextNode(parts.join('')));
   document.body.appendChild(d);
 };
 window.addEventListener('error', function (e) { window.__diag.errors.push((e.message || 'error') + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); });

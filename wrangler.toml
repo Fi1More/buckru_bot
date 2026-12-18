@@ -16,3 +16,8 @@ id = "39ce5454d32e4d61b43f9d3aa356b454"
 
 [vars]
 APP_URL = "https://fi1more.github.io/buckru_bot/"
+# Для локальной разработки можно задать ENVIRONMENT = "development" в .dev.vars.
+# Для распределённого rate limiting включите штатный binding RATE_LIMITER
+# ([[ratelimits]] поддерживается в wrangler v4+; при его наличии worker/app.ts
+# использует binding, а пороги RATE.* в коде не применяются — лимит задаёт конфиг).
+# Без binding действует изолированный in-memory fallback в коде.

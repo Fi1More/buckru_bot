@@ -1,38 +1,67 @@
 import type { Env, Ctx, Snap, SqlStmt, TgUpdate } from './types';
 import { todayMinsk } from './types';
 import { handleUpdate } from './telegram';
+import { validateSnapshot, SNAPSHOT_MAX_BYTES } from './validate';
 
-const CORS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,PUT,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Init-Data',
-};
+export { validateSnapshot, SNAPSHOT_MAX_BYTES };
 
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json', ...CORS },
-  });
+/* ---------- CORS: только разрешённые origin, без wildcard ---------- */
 
-/* ---------- initData HMAC (Web Crypto, без зависимостей) ---------- */
+const PROD_ORIGIN = 'https://fi1more.github.io';
+const DEV_ORIGIN = 'http://localhost:5173';
 
-const enc = new TextEncoder();
+type CorsHeaders = Record<string, string>;
 
-async function hmacHex(key: ArrayBuffer, msg: string): Promise<string> {
-  const k = await crypto.subtle.importKey(
-    'raw',
-    key,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const s = await crypto.subtle.sign('HMAC', k, enc.encode(msg));
-  return Array.from(new Uint8Array(s))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+function isDevMode(env: Env, url: URL): boolean {
+  if (env.ENVIRONMENT === 'development') return true;
+  if (env.ENVIRONMENT === 'production') return false;
+  // wrangler dev поднимается на localhost; production-worker так не отвечает.
+  return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 }
 
-async function secretKey(botToken: string): Promise<ArrayBuffer> {
+function allowedOrigin(req: Request, env: Env, url: URL): string | null {
+  const origin = req.headers.get('Origin');
+  if (!origin) return null;
+  if (origin === PROD_ORIGIN) return origin;
+  if (origin === DEV_ORIGIN && isDevMode(env, url)) return origin;
+  return null;
+}
+
+function corsHeaders(req: Request, env: Env, url: URL): CorsHeaders {
+  const h: CorsHeaders = { Vary: 'Origin' };
+  const origin = allowedOrigin(req, env, url);
+  if (origin) {
+    h['Access-Control-Allow-Origin'] = origin;
+    h['Access-Control-Allow-Methods'] = 'GET, PUT, POST';
+    h['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+  }
+  return h;
+}
+
+const json = (
+  data: unknown,
+  status = 200,
+  cors: CorsHeaders = {},
+  extra: Record<string, string> = {}
+) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Content-Type-Options': 'nosniff',
+      ...cors,
+      ...extra,
+    },
+  });
+
+/* ---------- initData HMAC (Web Crypto, официальный алгоритм Telegram) ---------- */
+
+const enc = new TextEncoder();
+const MAX_INIT_DATA_LEN = 16 * 1024;
+const MAX_AUTH_AGE_SEC = 24 * 60 * 60;
+const MAX_FUTURE_SKEW_SEC = 60;
+
+async function webAppSecret(botToken: string): Promise<ArrayBuffer> {
   const mk = await crypto.subtle.importKey(
     'raw',
     enc.encode('WebAppData'),
@@ -43,78 +72,97 @@ async function secretKey(botToken: string): Promise<ArrayBuffer> {
   return crypto.subtle.sign('HMAC', mk, enc.encode(botToken));
 }
 
-// Варианты data-check-string: декодированные/сырые пары, с/без signature.
-// Telegram в разных клиентах ведёт себя по-разному — принимаем любой совпавший.
-function checkVariants(initData: string): string[] {
-  const params = new URLSearchParams(initData);
-  const entries = Array.from(params.entries()).filter(([k]) => k !== 'hash');
-
-  const byCode = [...entries].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  const dec = byCode.map(([k, v]) => `${k}=${v}`).join('\n');
-  const decNoSig = byCode
-    .filter(([k]) => k !== 'signature')
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-  const decLocale = [...entries]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-
-  const raw = initData.split('&').filter((p) => p && !p.startsWith('hash=')).sort();
-  const rawNoSig = raw.filter((p) => !p.startsWith('signature='));
-
-  return [dec, decNoSig, decLocale, raw.join('\n'), rawNoSig.join('\n')];
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
 }
 
+// Возвращает Telegram user.id или null. Никаких альтернативных вариантов подписи:
+// только официальный data-check-string (все поля кроме hash, включая signature),
+// отсортированный по ключу, и проверка через crypto.subtle.verify (constant-time).
 export async function validateInitData(
   initData: string,
   botToken: string
 ): Promise<number | null> {
   try {
-    if (!initData) return null;
+    if (
+      typeof initData !== 'string' ||
+      !initData ||
+      initData.length > MAX_INIT_DATA_LEN ||
+      typeof botToken !== 'string' ||
+      !botToken
+    ) {
+      return null;
+    }
 
     const params = new URLSearchParams(initData);
-    const hash = params.get('hash');
-    if (!hash) {
-      console.warn('[buckru auth] no hash in initData');
+    const seen = new Set<string>();
+    const entries: [string, string][] = [];
+    for (const [k, v] of params.entries()) {
+      if (seen.has(k)) return null; // дубли параметров (включая hash) запрещены
+      seen.add(k);
+      entries.push([k, v]);
+    }
+    if (!seen.has('hash') || !seen.has('auth_date') || !seen.has('user')) return null;
+
+    const hash = params.get('hash') || '';
+    const sig = hexToBytes(hash);
+    if (!sig) return null;
+
+    const dataCheck = entries
+      .filter(([k]) => k !== 'hash')
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+
+    const secret = await webAppSecret(botToken);
+    const verifyKey = await crypto.subtle.importKey(
+      'raw',
+      secret,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      verifyKey,
+      sig,
+      enc.encode(dataCheck)
+    );
+    if (!valid) return null;
+
+    const authRaw = params.get('auth_date') || '';
+    if (!/^\d{1,12}$/.test(authRaw)) return null;
+    const authDate = Number(authRaw);
+    if (!Number.isSafeInteger(authDate) || authDate <= 0) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (nowSec - authDate > MAX_AUTH_AGE_SEC) return null;
+    if (authDate - nowSec > MAX_FUTURE_SKEW_SEC) return null;
+
+    const userRaw = params.get('user');
+    if (!userRaw) return null;
+    let user: unknown;
+    try {
+      user = JSON.parse(userRaw);
+    } catch {
       return null;
     }
-
-    const secret = await secretKey(botToken);
-    const variants = checkVariants(initData);
-
-    let matched = -1;
-    for (let i = 0; i < variants.length; i++) {
-      if ((await hmacHex(secret, variants[i])) === hash) {
-        matched = i;
-        break;
-      }
-    }
-
-    if (matched < 0) {
-      console.warn('[buckru auth] HMAC mismatch', {
-        got: (await hmacHex(secret, variants[0])).slice(0, 12),
-        want: hash.slice(0, 12),
-        check: variants[0].slice(0, 120),
-      });
+    if (!user || typeof user !== 'object' || Array.isArray(user)) return null;
+    const userId = (user as Record<string, unknown>).id;
+    if (typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0) {
       return null;
     }
-
-    const authDate = Number(params.get('auth_date') || 0);
-    if (!authDate || Date.now() / 1000 - authDate > 86400) {
-      console.warn('[buckru auth] auth_date too old');
-      return null;
-    }
-
-    const user = JSON.parse(params.get('user') || '{}');
-    return Number(user.id) || null;
-  } catch (e) {
-    console.warn('[buckru auth] parse error', e);
+    return userId;
+  } catch {
     return null;
   }
 }
 
-// Профиль из initData: раньше выкидывался, из-за чего users.first_name/username были пустые.
+// Профиль из уже проверенного initData (для users.first_name/username).
 export function initDataProfile(raw: string): {
   first_name: string;
   last_name: string;
@@ -134,26 +182,229 @@ export function initDataProfile(raw: string): {
 
 function rawInitData(req: Request): string {
   const h = req.headers.get('Authorization') || '';
-  return h.startsWith('tma ') ? h.slice(4) : req.headers.get('X-Init-Data') || '';
+  if (!h.startsWith('tma ')) return '';
+  return h.slice(4).trim();
 }
 
 async function auth(req: Request, env: Env): Promise<number | null> {
   const raw = rawInitData(req);
-  if (!raw) {
-    console.warn('[buckru auth] no initData in headers');
-    return null;
-  }
+  if (!raw) return null;
   return validateInitData(raw, env.BOT_TOKEN);
 }
 
-async function botIdentity(env: Env): Promise<{ id: number; username: string } | null> {
-  try {
-    const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getMe`);
-    const j: any = await r.json();
-    return j.ok ? { id: j.result.id, username: j.result.username } : null;
-  } catch {
-    return null;
+function safeEqual(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
+/* ---------- ограничение размера тела и rate limiting ---------- */
+
+class BodyTooLargeError extends Error {}
+
+async function readBodyText(req: Request, maxBytes: number): Promise<string> {
+  // Content-Length — лишь быстрый предварительный фильтр (заголовок не доверенный).
+  const cl = req.headers.get('Content-Length');
+  if (cl) {
+    const n = Number(cl);
+    if (Number.isFinite(n) && n > maxBytes) throw new BodyTooLargeError();
   }
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  let total = 0;
+  const chunks: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        throw new BodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(buf);
+}
+
+type ParsedBody = { ok: true; value: unknown } | { ok: false; tooLarge: boolean };
+
+async function readJsonLimited(req: Request, maxBytes: number): Promise<ParsedBody> {
+  try {
+    const text = await readBodyText(req, maxBytes);
+    if (!text) return { ok: false, tooLarge: false };
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch {
+      return { ok: false, tooLarge: false };
+    }
+  } catch (e) {
+    return { ok: false, tooLarge: e instanceof BodyTooLargeError };
+  }
+}
+
+interface RateRule {
+  name: string;
+  limit: number;
+  periodMs: number;
+}
+
+const RATE: Record<string, RateRule> = {
+  health: { name: 'health', limit: 120, periodMs: 60_000 },
+  apiIp: { name: 'api-ip', limit: 600, periodMs: 60_000 },
+  authFail: { name: 'auth-fail', limit: 25, periodMs: 60_000 },
+  snapshotPut: { name: 'snap-put', limit: 60, periodMs: 60_000 },
+  snapshotGet: { name: 'snap-get', limit: 120, periodMs: 60_000 },
+  events: { name: 'events', limit: 120, periodMs: 60_000 },
+  rates: { name: 'rates', limit: 60, periodMs: 60_000 },
+  // Telegram шлёт вебхуки с общего пула IP; лимит на IP должен быть выше
+  // ожидаемого потока апдейтов, иначе Telegram начнёт ретраить 429.
+  webhook: { name: 'webhook', limit: 600, periodMs: 60_000 },
+};
+
+interface MemBucket {
+  count: number;
+  resetAt: number;
+}
+
+const memBuckets = new Map<string, MemBucket>();
+
+function memoryAllow(fullKey: string, limit: number, periodMs: number): boolean {
+  const now = Date.now();
+  if (memBuckets.size > 5000) {
+    for (const [k, b] of memBuckets) if (now >= b.resetAt) memBuckets.delete(k);
+    if (memBuckets.size > 5000) memBuckets.clear();
+  }
+  let b = memBuckets.get(fullKey);
+  if (!b || now >= b.resetAt) {
+    b = { count: 0, resetAt: now + periodMs };
+    memBuckets.set(fullKey, b);
+  }
+  b.count++;
+  return b.count <= limit;
+}
+
+// Штатный Cloudflare Rate Limiting binding, если он настроен на аккаунте.
+// Без binding используется изолированный in-memory fallback (защита от всплесков
+// внутри инстанса; строгий распределённый лимит даёт binding/правила Cloudflare).
+async function allowRequest(env: Env, rule: RateRule, subject: string): Promise<boolean> {
+  const key = `${rule.name}:${subject}`;
+  if (env.RATE_LIMITER) {
+    try {
+      const res = await env.RATE_LIMITER.limit({ key });
+      if (res && typeof res.success === 'boolean') return res.success;
+    } catch {
+      /* fallback ниже */
+    }
+  }
+  return memoryAllow(key, rule.limit, rule.periodMs);
+}
+
+function clientIp(req: Request): string {
+  return req.headers.get('CF-Connecting-IP') || 'unknown';
+}
+
+const TG_OTHER_UPDATE_KEYS = [
+  'edited_message',
+  'channel_post',
+  'edited_channel_post',
+  'business_connection',
+  'business_message',
+  'edited_business_message',
+  'deleted_business_messages',
+  'message_reaction',
+  'message_reaction_count',
+  'inline_query',
+  'chosen_inline_result',
+  'shipping_query',
+  'pre_checkout_query',
+  'purchased_paid_media',
+  'poll',
+  'poll_answer',
+  'my_chat_member',
+  'chat_member',
+  'chat_join_request',
+  'chat_boost',
+  'removed_chat_boost',
+] as const;
+
+export function validateTgUpdate(update: unknown): update is TgUpdate {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) return false;
+  const u = update as Record<string, unknown>;
+  if (
+    typeof u.update_id !== 'number' ||
+    !Number.isSafeInteger(u.update_id) ||
+    u.update_id < 0
+  ) {
+    return false;
+  }
+  let hasPayload = false;
+
+  if (u.message !== undefined) {
+    hasPayload = true;
+    const m = u.message;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+    const mo = m as Record<string, unknown>;
+    if (typeof mo.message_id !== 'number' || !Number.isSafeInteger(mo.message_id)) return false;
+    if (!mo.from || typeof mo.from !== 'object' || Array.isArray(mo.from)) return false;
+    const fid = (mo.from as Record<string, unknown>).id;
+    if (typeof fid !== 'number' || !Number.isSafeInteger(fid) || fid <= 0) return false;
+    if (mo.text !== undefined && (typeof mo.text !== 'string' || mo.text.length > 4096)) return false;
+    if (!mo.chat || typeof mo.chat !== 'object' || Array.isArray(mo.chat)) return false;
+    const cid = (mo.chat as Record<string, unknown>).id;
+    if (typeof cid !== 'number' || !Number.isSafeInteger(cid)) return false;
+  }
+
+  if (u.callback_query !== undefined) {
+    hasPayload = true;
+    const cq = u.callback_query;
+    if (!cq || typeof cq !== 'object' || Array.isArray(cq)) return false;
+    const c = cq as Record<string, unknown>;
+    if (typeof c.id !== 'string' || !c.id || c.id.length > 256) return false;
+    if (!c.from || typeof c.from !== 'object' || Array.isArray(c.from)) return false;
+    const fid = (c.from as Record<string, unknown>).id;
+    if (typeof fid !== 'number' || !Number.isSafeInteger(fid) || fid <= 0) return false;
+    if (c.data !== undefined && (typeof c.data !== 'string' || c.data.length > 256)) return false;
+    if (!c.message || typeof c.message !== 'object' || Array.isArray(c.message)) return false;
+    const msg = c.message as Record<string, unknown>;
+    if (typeof msg.message_id !== 'number' || !Number.isSafeInteger(msg.message_id)) return false;
+    if (!msg.chat || typeof msg.chat !== 'object' || Array.isArray(msg.chat)) return false;
+    const cid = (msg.chat as Record<string, unknown>).id;
+    if (typeof cid !== 'number' || !Number.isSafeInteger(cid)) return false;
+  }
+
+  // Валидные, но не обрабатываемые ботом типы апдейтов подтверждаем 200,
+  // чтобы Telegram не ретраил их бесконечно.
+  for (const k of TG_OTHER_UPDATE_KEYS) {
+    if (u[k] !== undefined) {
+      hasPayload = true;
+      break;
+    }
+  }
+
+  return hasPayload;
 }
 
 /* ---------- D1 helpers ---------- */
@@ -361,28 +612,19 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
     ).bind(
       uid,
       CUR_OK(s.base || 'BYN'),
-      s.push_time || '09:00',
+      s.push || '09:00',
       s.early ? 1 : 0,
-      s.view === 'calendar' ? 'calendar' : 'list',
+      s.view === 'list' ? 'list' : 'calendar',
       Math.round(s.buffer || 0),
       s.privacy ? 1 : 0,
       s.sound === false ? 0 : 1,
-      Math.round(s.spread || 20)
+      Math.round(s.spread ?? 20)
     )
   );
 
-  // 7. Курсы валют.
-  for (const cur of ['USD', 'RUB'] as const) {
-    const r = Number((snap.rates || {})[cur]);
-    if (r > 0) {
-      st.push(
-        env.DB.prepare(
-          `INSERT INTO rates (currency, rate_to_byn, updated_at) VALUES (?1,?2,?3)
-           ON CONFLICT(currency) DO UPDATE SET rate_to_byn=?2, updated_at=?3`
-        ).bind(cur, r, now)
-      );
-    }
-  }
+  // 7. Курсы валют в snapshot — персональные (хранятся в JSON). Глобальную
+  // таблицу rates обновляет только cron по данным НБ РБ, чтобы снапшот одного
+  // пользователя не мог перезаписать курсы для всех.
 
   // D1 batch выполняет пакет атомарно.
   await env.DB.batch(st);
@@ -394,14 +636,14 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
 export function applyEvent(snap: Snap, e: Snap, dir: number) {
   const rates: Record<string, number> = { BYN: 1, ...(snap.rates || {}) };
   const conv = (amt: number, f: string, t: string) =>
-    Math.round((amt * (rates[f] || 1)) / (rates[t] || 1));
+    f === t ? amt : Math.round((amt * (rates[f] || 1)) / (rates[t] || 1));
 
   const accs: Snap[] = snap.accounts || [];
-  const a = accs.find((x) => x.id === e.acc);
+  const a = accs.find((x: Snap) => x.id === e.acc);
   if (!a) return;
 
   if (e.kind === 'trf') {
-    const t = accs.find((x) => x.id === e.to);
+    const t = accs.find((x: Snap) => x.id === e.to);
     a.bal -= dir * conv(e.amt, e.cur, a.cur);
     if (t) t.bal += dir * conv(e.amt, e.cur, t.cur);
     return;
@@ -436,8 +678,14 @@ export async function markEvent(
     if (e.debt) {
       const d = (snap.debts || []).find((x: Snap) => x.id === e.debt);
       if (d) {
-        d.rem = Math.max(0, d.rem - e.amt);
-        (d.hist = d.hist || []).push({ date: todayMinsk(), amt: e.amt });
+        // Сумма события — в валюте счёта (e.cur), остаток долга — в валюте долга (d.cur).
+        const rates: Record<string, number> = { BYN: 1, ...(snap.rates || {}) };
+        const amt =
+          e.cur === d.cur
+            ? e.amt
+            : Math.round((e.amt * (rates[e.cur] || 1)) / (rates[d.cur] || 1));
+        d.rem = Math.max(0, d.rem - amt);
+        if (amt > 0) (d.hist = d.hist || []).push({ date: todayMinsk(), amt });
       }
     }
   } else if (status === 'skipped') {
@@ -453,101 +701,109 @@ export async function markEvent(
 export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname;
+  const cors = corsHeaders(req, env, url);
+  const reply = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+    json(data, status, cors, extra);
+  const tooMany = () => reply({ error: 'too many requests' }, 429, { 'Retry-After': '60' });
 
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS });
-  }
-
-  if (p === '/api/health') {
-    return json({ ok: true, service: 'buckru-worker', today: todayMinsk() });
-  }
-
-  // ВРЕМЕННО, для диагностики: отпечаток секрета BOT_TOKEN + username бота.
-  if (p === '/api/debug-token') {
-    const t = env.BOT_TOKEN || '';
-    return json({
-      len: t.length,
-      head: t.slice(0, 6),
-      tail: t.slice(-4),
-      colonAt: t.indexOf(':'),
-      whitespace: /\s/.test(t),
-      bot: await botIdentity(env),
-    });
-  }
-
-  // ВРЕМЕННО, для диагностики: прогон initData через серверный токен.
-  if (p === '/api/debug-auth' && req.method === 'POST') {
-    const body = (await req.json().catch(() => null)) as { initData?: string } | null;
-    const initData = body?.initData || '';
-    const hash = new URLSearchParams(initData).get('hash') || '';
-    const secret = await secretKey(env.BOT_TOKEN);
-    const variants = checkVariants(initData);
-
-    let matched = -1;
-    for (let i = 0; i < variants.length; i++) {
-      if ((await hmacHex(secret, variants[i])) === hash) {
-        matched = i;
-        break;
+  try {
+    if (req.method === 'OPTIONS') {
+      const origin = req.headers.get('Origin');
+      if (origin && !allowedOrigin(req, env, url)) {
+        return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
       }
+      const h = { ...cors };
+      if (origin) h['Access-Control-Max-Age'] = '600';
+      return new Response(null, { status: 204, headers: h });
     }
 
-    return json({
-      matched,
-      variant: matched >= 0 ? matched : null,
-      got: (await hmacHex(secret, variants[0])).slice(0, 12),
-      want: hash.slice(0, 12),
-      bot: await botIdentity(env),
-    });
+    if (p === '/api/health') {
+      if (!(await allowRequest(env, RATE.health, clientIp(req)))) return tooMany();
+      return reply({ ok: true, service: 'buckru-worker', today: todayMinsk() });
+    }
+
+    if (p === '/api/telegram/webhook' && req.method === 'POST') {
+      if (!(await allowRequest(env, RATE.webhook, clientIp(req)))) return tooMany();
+      const secret = req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+      if (!env.WEBHOOK_SECRET || !safeEqual(secret, env.WEBHOOK_SECRET)) {
+        return reply({ ok: false }, 403);
+      }
+      const parsed = await readJsonLimited(req, 64 * 1024);
+      if (!parsed.ok && parsed.tooLarge) return reply({ ok: false, error: 'payload too large' }, 413);
+      if (!parsed.ok || !validateTgUpdate(parsed.value)) {
+        return reply({ ok: false, error: 'invalid update' }, 400);
+      }
+      ctx.waitUntil(handleUpdate(env, parsed.value).catch(() => {}));
+      return reply({ ok: true });
+    }
+
+    if (p.startsWith('/api/')) {
+      const ip = clientIp(req);
+      if (!(await allowRequest(env, RATE.apiIp, ip))) return tooMany();
+
+      const uid = await auth(req, env);
+      if (!uid) {
+        if (!(await allowRequest(env, RATE.authFail, ip))) return tooMany();
+        return reply({ error: 'unauthorized' }, 401);
+      }
+
+      const prof = initDataProfile(rawInitData(req));
+      await ensureUser(env, uid, prof.first_name, prof.last_name, prof.username);
+
+      if (p === '/api/snapshot' && req.method === 'GET') {
+        if (!(await allowRequest(env, RATE.snapshotGet, String(uid)))) return tooMany();
+        const cur = await readSnap(env, uid);
+        return cur
+          ? reply({ snapshot: cur.snap, updated_at: cur.updated_at })
+          : reply({ empty: true }, 404);
+      }
+
+      if (p === '/api/snapshot' && req.method === 'PUT') {
+        if (!(await allowRequest(env, RATE.snapshotPut, String(uid)))) return tooMany();
+        const parsed = await readJsonLimited(req, SNAPSHOT_MAX_BYTES);
+        if (!parsed.ok && parsed.tooLarge) return reply({ error: 'payload too large' }, 413);
+        if (!parsed.ok) return reply({ error: 'invalid json' }, 400);
+        const body = parsed.value;
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !('snapshot' in body)) {
+          return reply({ error: 'bad body' }, 400);
+        }
+        const checked = validateSnapshot((body as Record<string, unknown>).snapshot);
+        if (!checked.ok) return reply({ error: 'invalid snapshot', field: checked.error }, 400);
+        const updated_at = await writeSnap(env, uid, checked.value);
+        return reply({ ok: true, updated_at });
+      }
+
+      const m = p.match(/^\/api\/events\/([^/]+)\/(pay|skip)$/);
+      if (m && req.method === 'POST') {
+        if (!(await allowRequest(env, RATE.events, String(uid)))) return tooMany();
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(m[1])) return reply({ error: 'not found' }, 404);
+        const snap = await markEvent(env, uid, m[1], m[2] === 'pay' ? 'paid' : 'skipped');
+        return snap ? reply({ ok: true, snapshot: snap }) : reply({ error: 'not found' }, 404);
+      }
+
+      if (p === '/api/rates' && req.method === 'GET') {
+        if (!(await allowRequest(env, RATE.rates, String(uid)))) return tooMany();
+        const cached = await env.KV.get('rates');
+        if (cached) {
+          try {
+            return reply(JSON.parse(cached));
+          } catch {
+            /* ignore broken cache */
+          }
+        }
+        const rows = await env.DB.prepare(
+          'SELECT currency, rate_to_byn, updated_at FROM rates'
+        ).all();
+        return reply({ rates: rows.results });
+      }
+
+      return reply({ error: 'not found' }, 404);
+    }
+
+    return reply({ error: 'not found' }, 404);
+  } catch {
+    // Не раскрываем SQL-ошибки, stack trace или внутренние данные Worker.
+    console.error('[buckru] request failed');
+    return reply({ error: 'internal error' }, 500);
   }
-
-  if (p === '/api/telegram/webhook' && req.method === 'POST') {
-    const secret = req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
-    if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) {
-      return json({ ok: false }, 403);
-    }
-    const update = (await req.json().catch(() => null)) as TgUpdate | null;
-    if (update) ctx.waitUntil(handleUpdate(env, update));
-    return json({ ok: true });
-  }
-
-  if (p.startsWith('/api/')) {
-    const uid = await auth(req, env);
-    if (!uid) return json({ error: 'unauthorized' }, 401);
-
-    const prof = initDataProfile(rawInitData(req));
-    await ensureUser(env, uid, prof.first_name, prof.last_name, prof.username);
-
-    if (p === '/api/snapshot' && req.method === 'GET') {
-      const cur = await readSnap(env, uid);
-      return cur
-        ? json({ snapshot: cur.snap, updated_at: cur.updated_at })
-        : json({ empty: true }, 404);
-    }
-
-    if (p === '/api/snapshot' && req.method === 'PUT') {
-      const body = (await req.json().catch(() => null)) as { snapshot?: Snap } | null;
-      if (!body || !body.snapshot) return json({ error: 'bad body' }, 400);
-      const updated_at = await writeSnap(env, uid, body.snapshot);
-      return json({ ok: true, updated_at });
-    }
-
-    const m = p.match(/^\/api\/events\/([^/]+)\/(pay|skip)$/);
-    if (m && req.method === 'POST') {
-      const snap = await markEvent(env, uid, m[1], m[2] === 'pay' ? 'paid' : 'skipped');
-      return snap ? json({ ok: true, snapshot: snap }) : json({ error: 'not found' }, 404);
-    }
-
-    if (p === '/api/rates' && req.method === 'GET') {
-      const cached = await env.KV.get('rates');
-      if (cached) return json(JSON.parse(cached));
-      const rows = await env.DB.prepare(
-        'SELECT currency, rate_to_byn, updated_at FROM rates'
-      ).all();
-      return json({ rates: rows.results });
-    }
-
-    return json({ error: 'not implemented' }, 501);
-  }
-
-  return json({ error: 'not found' }, 404);
 }
