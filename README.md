@@ -2,9 +2,6 @@
 
 Telegram Mini App для личных финансов: показывает, сколько ты платишь и когда, сколько получаешь, и сколько останется. Предупреждает, если деньги заканчиваются раньше зарплаты, и напоминает об оплатах через бота.
 
-- **Приложение:** https://fi1more.github.io/buckru_bot/
-- **API:** https://buckru.viportbot.workers.dev
-- Открывается кнопкой Mini App в диалоге с ботом.
 
 ![Build](https://github.com/Fi1More/buckru_bot/actions/workflows/deploy.yml/badge.svg)
 
