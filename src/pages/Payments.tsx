@@ -1,7 +1,81 @@
 import React, { useState } from 'react';
-import { useStore, setUi, setSetting, pushSheet } from '../store';
+import type { State, EventItem } from '../types';
+import { useStore, setUi, setSetting, pushSheet, delEvent, delSeries } from '../store';
 import { TODAY, NOWY, NOWM, MON, MONS, WD, dim, pISO, isOut, evBase } from '../lib/finance';
 import EvRow from '../components/EvRow';
+
+export interface PaymentListRow {
+  key: string;
+  e: EventItem;
+  schId: string | null;
+  seriesLabel: string | null;
+  canDelete: boolean;
+}
+
+export function repeatLabel(sc: State['sch'][number] | undefined): string {
+  if (!sc || sc.dead) return 'серия удалена';
+  const rr = sc.rr;
+  if (rr.t === 'm') return `ежемесячно · ${rr.d}-го`;
+  if (rr.t === 'n') return `каждые ${rr.n} мес · ${rr.d}-го`;
+  if (rr.t === 'y') return `ежегодно · ${rr.d} ${MONS[rr.m] || ''}`.trim();
+  return 'разово';
+}
+
+function matchesFilter(S: State, e: EventItem, f: string, q: string): boolean {
+  if (f === 'pay' && !isOut(e)) return false;
+  if (f === 'inc' && (isOut(e) || e.kind === 'trf')) return false;
+  if (f === 'over' && !(e.status === 'pending' && e.date < TODAY)) return false;
+  if (f === 'paid' && e.status !== 'paid') return false;
+  if (q) {
+    const hay = (e.name + ' ' + (S.cats.find(c => c.id === e.cat)?.name || '')).toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
+
+export function pickRepresentative(evs: EventItem[]): EventItem {
+  const asc = (a: EventItem, b: EventItem) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
+  const overdue = evs.filter(e => e.status === 'pending' && e.date < TODAY).sort(asc);
+  if (overdue.length) return overdue[0];
+  const today = evs.filter(e => e.status === 'pending' && e.date === TODAY).sort(asc);
+  if (today.length) return today[0];
+  const future = evs.filter(e => e.status === 'pending' && e.date > TODAY).sort(asc);
+  if (future.length) return future[0];
+  const paid = evs.filter(e => e.status === 'paid').sort((a, b) => asc(b, a));
+  if (paid.length) return paid[0];
+  return evs.slice().sort(asc)[0];
+}
+
+export function buildListRows(S: State): PaymentListRow[] {
+  const f = S.ui.filter;
+  const q = S.ui.q.trim().toLowerCase();
+  const groups = new Map<string, EventItem[]>();
+  for (const e of S.events) {
+    if (!matchesFilter(S, e, f, q)) continue;
+    const key = e.sch ? 's:' + e.sch : 'e:' + e.id;
+    let arr = groups.get(key);
+    if (!arr) { arr = []; groups.set(key, arr); }
+    arr.push(e);
+  }
+  const rows: PaymentListRow[] = [];
+  for (const [key, evs] of groups) {
+    const rep = pickRepresentative(evs);
+    const schId = rep.sch ?? null;
+    if (schId !== null) {
+      const sc = S.sch.find(x => x.id === schId);
+      const hasUnpaid = S.events.some(x => x.sch === schId && x.status !== 'paid');
+      rows.push({ key, e: rep, schId, seriesLabel: repeatLabel(sc), canDelete: (!!sc && !sc.dead) || hasUnpaid });
+    } else {
+      rows.push({ key, e: rep, schId: null, seriesLabel: null, canDelete: true });
+    }
+  }
+  rows.sort((a, b) => {
+    if (S.ui.sort === 'amt') return evBase(S, b.e) - evBase(S, a.e);
+    const cmp = a.e.date < b.e.date ? -1 : a.e.date > b.e.date ? 1 : 0;
+    return S.ui.sort === 'dateD' ? -cmp : cmp;
+  });
+  return rows;
+}
 
 export default function Payments() {
   const S = useStore();
@@ -22,18 +96,20 @@ export default function Payments() {
     </div>
   );
   const f = S.ui.filter;
-  const chips: [string, string][] = [['all','Все'],['pay','Платежи'],['inc','Доходы'],['over','Просрочка'],['paid','Оплачено']];
-  let evs = S.events.slice();
-  if (f === 'pay') evs = evs.filter(e => isOut(e));
-  if (f === 'inc') evs = evs.filter(e => !isOut(e) && e.kind !== 'trf');
-  if (f === 'over') evs = evs.filter(e => e.status === 'pending' && e.date < TODAY);
-  if (f === 'paid') evs = evs.filter(e => e.status === 'paid');
   const q = S.ui.q.trim().toLowerCase();
-  if (q) evs = evs.filter(e => (e.name + ' ' + (S.cats.find(c => c.id === e.cat)?.name || '')).toLowerCase().includes(q));
-  evs.sort((a, b) => S.ui.sort === 'amt' ? evBase(S, b) - evBase(S, a) : S.ui.sort === 'dateD' ? (a.date > b.date ? -1 : 1) : (a.date < b.date ? -1 : 1));
-  evs = evs.slice(0, 120);
+  const listMode = S.settings.view === 'list';
+  const chips: [string, string][] = [['all','Все'],['pay','Платежи'],['inc','Доходы'],['over','Просрочка'],['paid','Оплачено']];
+  let rows: PaymentListRow[];
+  if (listMode) {
+    rows = buildListRows(S).slice(0, 120);
+  } else {
+    let evs = S.events.filter(e => matchesFilter(S, e, f, q));
+    evs.sort((a, b) => S.ui.sort === 'amt' ? evBase(S, b) - evBase(S, a) : S.ui.sort === 'dateD' ? (a.date > b.date ? -1 : a.date < b.date ? 1 : 0) : (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    evs = evs.slice(0, 120);
+    rows = evs.map(e => ({ key: e.id, e, schId: null, seriesLabel: null, canDelete: false }));
+  }
   const first = (new Date(calY, calM, 1).getDay() + 6) % 7, n = dim(calY, calM);
-  const byDate: Record<string, typeof evs> = {};
+  const byDate: Record<string, EventItem[]> = {};
   S.events.forEach(e => { if (e.date.startsWith(calY + '-' + String(calM + 1).padStart(2, '0'))) (byDate[e.date] = byDate[e.date] || []).push(e); });
   let lastD = '';
   return (
@@ -78,14 +154,24 @@ export default function Payments() {
         </select>
       </div>
       <div className="card fu">
-        {!evs.length && <div className="empty"><i>🕳️</i>Пусто. Как холодильник перед зарплатой.</div>}
-        {evs.map(e => {
+        {!rows.length && <div className="empty"><i>🕳️</i>Пусто. Как холодильник перед зарплатой.</div>}
+        {rows.map(it => {
+          const e = it.e;
           const head = e.date !== lastD; lastD = e.date;
           const d = pISO(e.date);
+          const canSwipe = listMode && it.canDelete;
           return (
-            <React.Fragment key={e.id}>
+            <React.Fragment key={it.key}>
               {head && <div className="sect" style={{ margin: '12px 2px 4px', fontSize: 12, color: 'var(--mut)' }}>{d.getDate()} {MONS[d.getMonth()]} · {WD[(d.getDay() + 6) % 7]}</div>}
-              <EvRow S={S} e={e} withBtn onOpen={id => pushSheet('pay', { id })} />
+              <EvRow
+                S={S}
+                e={e}
+                withBtn
+                seriesLabel={listMode ? it.seriesLabel : undefined}
+                swipeKey={canSwipe ? it.key : undefined}
+                onDelete={canSwipe ? () => { if (it.schId !== null) delSeries(it.schId); else delEvent(e.id); } : undefined}
+                onOpen={id => pushSheet('pay', { id })}
+              />
             </React.Fragment>
           );
         })}

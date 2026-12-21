@@ -1,9 +1,10 @@
 /* Звук + хаптика Buckru.
    playCoin() — «динь» в духе Apple Pay: стеклянная атака, негармонические
    обертоны, короткий шум удара, хвост ~0.55 c. Синтез, не ассет Apple.
-   Экспорты прежние (playCoin, haptic) — стор и шторки менять не нужно. */
+   haptic() — Telegram HapticFeedback с fallback на navigator.vibrate и
+   модульной диагностикой (без записи в стор). */
 
-type HapticKind =
+export type HapticKind =
   | 'light' | 'medium' | 'heavy' | 'rigid' | 'soft'
   | 'success' | 'warning' | 'error' | 'select';
 
@@ -114,22 +115,6 @@ export function playCoin() {
   }
 }
 
-export function haptic(kind: HapticKind = 'light') {
-  try {
-    const h = (window as any)?.Telegram?.WebApp?.HapticFeedback;
-    if (!h) return;
-    if (kind === 'success' || kind === 'warning' || kind === 'error') {
-      h.notificationOccurred?.(kind);
-    } else if (kind === 'select') {
-      h.selectionChanged?.();
-    } else {
-      h.impactOccurred?.(kind);
-    }
-  } catch {
-    /* нет хаптики — окей */
-  }
-}
-
 /* iOS/Telegram WebView: контекст надо разбудить на первом жесте,
    иначе первый «динь» проглатывается. Слушатели одноразовые. */
 if (typeof window !== 'undefined') {
@@ -144,3 +129,217 @@ if (typeof window !== 'undefined') {
   window.addEventListener('touchend', unlock, { passive: true });
   window.addEventListener('keydown', unlock);
 }
+
+/* ─── Хаптика и диагностика ─────────────────────────────────────────────── */
+
+export type HapticRoute = 'telegram' | 'vibrate' | 'none' | 'error';
+
+export interface HapticAttempt {
+  kind: HapticKind;
+  at: number;
+  ok: boolean;
+  route: HapticRoute;
+  message: string;
+  error?: string;
+}
+
+export interface HapticEnvInfo {
+  platform: string;
+  version: string;
+  atLeast61: boolean;
+  hasWebApp: boolean;
+  hasHapticFeedback: boolean;
+  hasImpact: boolean;
+  hasNotification: boolean;
+  hasSelection: boolean;
+  hasVibrate: boolean;
+  vibrateType: string;
+  mobile: boolean;
+  userAgent: string;
+}
+
+export interface HapticStatus {
+  calls: number;
+  lastKind: HapticKind | null;
+  lastResult: string;
+  lastError: string | null;
+  last: HapticAttempt | null;
+  recent: HapticAttempt[];
+}
+
+const VIBRATE_PATTERN: Record<HapticKind, number | number[]> = {
+  light: 10,
+  medium: 20,
+  heavy: 30,
+  rigid: 25,
+  soft: 12,
+  select: 8,
+  success: [12, 40, 12],
+  warning: [20, 60, 20],
+  error: [30, 80, 30],
+};
+
+let hapticCalls = 0;
+let lastKind: HapticKind | null = null;
+let lastAttempt: HapticAttempt | null = null;
+let lastError: string | null = null;
+const recentAttempts: HapticAttempt[] = [];
+const MAX_RECENT = 20;
+
+function getWin(): any {
+  return typeof window !== 'undefined' ? window : undefined;
+}
+
+function getNav(): any {
+  return typeof navigator !== 'undefined' ? navigator : undefined;
+}
+
+function getWebApp(): any {
+  try {
+    return getWin()?.Telegram?.WebApp;
+  } catch (e) {
+    console.info('[buckru haptic]', 'WebApp недоступен:', e);
+    return null;
+  }
+}
+
+export function getHapticEnv(): HapticEnvInfo {
+  const nav = getNav();
+  const wa = getWebApp();
+  let platform = 'unknown';
+  let version = '—';
+  let atLeast61 = false;
+  try { platform = String(wa?.platform || 'unknown'); } catch (e) { console.info('[buckru haptic]', 'чтение platform ошибка:', e); platform = 'unknown'; }
+  try { version = wa?.version ? String(wa.version) : '—'; } catch (e) { console.info('[buckru haptic]', 'чтение version ошибка:', e); version = '—'; }
+  try {
+    atLeast61 = typeof wa?.isVersionAtLeast === 'function' ? !!wa.isVersionAtLeast('6.1') : false;
+  } catch (e) {
+    console.info('[buckru haptic]', 'isVersionAtLeast ошибка:', e);
+    atLeast61 = false;
+  }
+  const hf = wa?.HapticFeedback;
+  const ua = String(nav?.userAgent || '');
+  const p = platform.toLowerCase();
+  const mobilePlatform = p === 'android' || p === 'ios';
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const mobile = mobilePlatform || mobileUa;
+  const vibrateType = typeof nav?.vibrate;
+  return {
+    platform,
+    version,
+    atLeast61,
+    hasWebApp: !!wa,
+    hasHapticFeedback: !!hf,
+    hasImpact: typeof hf?.impactOccurred === 'function',
+    hasNotification: typeof hf?.notificationOccurred === 'function',
+    hasSelection: typeof hf?.selectionChanged === 'function',
+    hasVibrate: vibrateType === 'function',
+    vibrateType,
+    mobile,
+    userAgent: ua,
+  };
+}
+
+export function getHapticStatus(): HapticStatus {
+  return {
+    calls: hapticCalls,
+    lastKind,
+    lastResult: lastAttempt ? lastAttempt.message : '—',
+    lastError,
+    last: lastAttempt,
+    recent: recentAttempts.slice(),
+  };
+}
+
+/** Диагностический отчёт для UI (алиас getHapticStatus). */
+export const hapticReport = getHapticStatus;
+
+function recordAttempt(attempt: HapticAttempt): HapticAttempt {
+  lastAttempt = attempt;
+  lastKind = attempt.kind;
+  if (attempt.error) lastError = attempt.error;
+  recentAttempts.push(attempt);
+  if (recentAttempts.length > MAX_RECENT) recentAttempts.shift();
+  if (attempt.route !== 'telegram' || !attempt.ok) {
+    const log = attempt.ok ? console.info : console.warn;
+    log('[buckru haptic]', attempt.kind, '→', attempt.message, attempt.error ? '(' + attempt.error + ')' : '');
+  }
+  return attempt;
+}
+
+function hapticMethod(kind: HapticKind): 'impactOccurred' | 'notificationOccurred' | 'selectionChanged' {
+  if (kind === 'success' || kind === 'warning' || kind === 'error') return 'notificationOccurred';
+  if (kind === 'select') return 'selectionChanged';
+  return 'impactOccurred';
+}
+
+function attemptVibrate(kind: HapticKind, reason: string, error?: string): HapticAttempt {
+  const nav = getNav();
+  const pattern = VIBRATE_PATTERN[kind];
+  if (typeof nav?.vibrate === 'function') {
+    try {
+      const ok = !!nav.vibrate(pattern);
+      if (ok) return { kind, at: Date.now(), ok: true, route: 'vibrate', message: `navigator.vibrate(${JSON.stringify(pattern)}) — fallback: ${reason}`, error };
+      return { kind, at: Date.now(), ok: false, route: 'vibrate', message: `navigator.vibrate вернул false — ${reason}`, error };
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      return { kind, at: Date.now(), ok: false, route: 'error', message: `navigator.vibrate бросил ошибку: ${msg} — ${reason}`, error: error ? `${error}; ${msg}` : msg };
+    }
+  }
+  return { kind, at: Date.now(), ok: false, route: 'none', message: `нет HapticFeedback и navigator.vibrate — ${reason}`, error };
+}
+
+export function haptic(kind: HapticKind = 'light'): HapticAttempt {
+  const at = Date.now();
+  hapticCalls++;
+  lastKind = kind;
+  const env = getHapticEnv();
+  let attempt: HapticAttempt;
+
+  // На десктопе/в браузере на ПК мотора нет: не дёргаем ни HapticFeedback, ни navigator.vibrate.
+  if (!env.mobile) {
+    attempt = { kind, at, ok: false, route: 'none', message: 'нет мотора: desktop/web (вибрация физически недоступна)' };
+    return recordAttempt(attempt);
+  }
+
+  const hf = getWebApp()?.HapticFeedback;
+  const method = hapticMethod(kind);
+  const hasMethod = typeof hf?.[method] === 'function';
+
+  if (!env.hasHapticFeedback || !hasMethod) {
+    attempt = attemptVibrate(kind, `HapticFeedback.${method} отсутствует`);
+    return recordAttempt(attempt);
+  }
+
+  if (!env.atLeast61) {
+    attempt = attemptVibrate(kind, `Telegram WebApp ${env.version} < 6.1 (HapticFeedback требует 6.1+)`);
+    return recordAttempt(attempt);
+  }
+
+  try {
+    if (method === 'impactOccurred') {
+      const style: HapticKind = kind;
+      hf.impactOccurred(style);
+      attempt = { kind, at, ok: true, route: 'telegram', message: `HapticFeedback.impactOccurred('${style}')` };
+    } else if (method === 'notificationOccurred') {
+      hf.notificationOccurred(kind);
+      attempt = { kind, at, ok: true, route: 'telegram', message: `HapticFeedback.notificationOccurred('${kind}')` };
+    } else {
+      hf.selectionChanged();
+      attempt = { kind, at, ok: true, route: 'telegram', message: 'HapticFeedback.selectionChanged()' };
+    }
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    console.warn('[buckru haptic]', 'HapticFeedback бросил исключение:', kind, msg);
+    attempt = attemptVibrate(kind, `HapticFeedback.${method} бросил исключение`, msg);
+  }
+  return recordAttempt(attempt);
+}
+
+export function runHapticSelfTest(): HapticAttempt[] {
+  const kinds: HapticKind[] = ['light', 'medium', 'success', 'select'];
+  return kinds.map(k => haptic(k));
+}
+
+/** Самопроверка хаптики для кнопки «Проверить вибрацию» (алиас runHapticSelfTest). */
+export const testHaptics = runHapticSelfTest;

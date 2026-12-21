@@ -152,7 +152,9 @@ export function skip(id: string) {
 }
 
 export function pause(sid: string) {
-  update(s => { const sc = s.sch.find(x => x.id === sid); if (!sc) return; sc.paused = !sc.paused; if (sc.paused) regenFuture(s, sid); else ensure(s, TODAY, addD(TODAY, 150)); }, true);
+  const cur = state.sch.find(x => x.id === sid);
+  if (!cur || cur.dead) return;
+  update(s => { const sc = s.sch.find(x => x.id === sid); if (!sc || sc.dead) return; sc.paused = !sc.paused; if (sc.paused) regenFuture(s, sid); else ensure(s, TODAY, addD(TODAY, 150)); }, true);
   haptic('light');
   closeAll(); toast('Серия ' + (state.sch.find(x => x.id === sid)?.paused ? 'на паузе' : 'возобновлена'), true);
 }
@@ -160,17 +162,15 @@ export function pause(sid: string) {
 export function delEvent(id: string) {
   update(s => {
     const e = s.events.find(x => x.id === id); if (!e) return;
-    // Удаление события-долга убирает сам долг и все связанные события (с откатом уже проведённых оплат).
+    // Удаление события-долга убирает сам долг и все связанные события. Балансы не откатываем.
     if (e.debt && (e.kind === 'debt' || e.kind === 'debtin')) {
       const debtId = e.debt;
-      for (const x of s.events) if (x.debt === debtId && x.status === 'paid') effect(s, x, -1);
       s.events = s.events.filter(x => x.debt !== debtId);
       s.debts = s.debts.filter(d => d.id !== debtId);
       return;
     }
-    // Удаление записи о погашении откатывает только это погашение и возвращает остаток долга.
+    // Удаление записи о погашении возвращает остаток долга (балансы не откатываем).
     if (e.kind === 'repay' && e.debt) {
-      effect(s, e, -1);
       const debt = s.debts.find(d => d.id === e.debt);
       if (debt) {
         const back = e.cur === debt.cur ? e.amt : Math.round(conv(s, e.amt, e.cur, debt.cur));
@@ -190,13 +190,52 @@ export function delEvent(id: string) {
       s.events = s.events.filter(x => x.id !== id);
       return;
     }
-    if (e.status === 'paid') effect(s, e, -1);
-    // Удалённое вхождение серии запоминаем, чтобы ensure не воскресил его при следующем пересчёте.
-    if (e.sch) { const sc = s.sch.find(x => x.id === e.sch); if (sc) { sc.ex = sc.ex || []; if (!sc.ex.includes(e.date)) sc.ex.push(e.date); } }
+    const sid = e.sch;
     s.events = s.events.filter(x => x.id !== id);
+    if (sid) {
+      const sc = s.sch.find(x => x.id === sid);
+      if (sc) {
+        if (!sc.dead) {
+          // Удалённое вхождение активной серии запоминаем, чтобы ensure не воскресил его при следующем пересчёте.
+          sc.ex = sc.ex || [];
+          if (!sc.ex.includes(e.date)) sc.ex.push(e.date);
+        } else if (!s.events.some(x => x.sch === sid)) {
+          // Оплаченная история удалённой серии закончилась — tombstone больше не нужен.
+          s.sch = s.sch.filter(x => x.id !== sid);
+        }
+      }
+    }
   }, true);
   haptic('warning');
   closeAll(); toast('Удалено', true);
+}
+
+// Удаление серии: гасим расписание и удаляем все неоплаченные вхождения. Оплаченная история и балансы не трогаются.
+// Если на историю ссылаются оплаченные события, расписание остаётся tombstone (dead, paused) — иначе snapshot-валидатор
+// отвергнет dangling e.sch. Tombstone пропускается ensure(), в UI строка показывает «серия удалена».
+export function delSeries(sid: string) {
+  if (!sid) return;
+  const hasWork = state.sch.some(sc => sc.id === sid && !sc.dead) || state.events.some(e => e.sch === sid && e.status !== 'paid');
+  if (!hasWork) return;
+  let removed = 0;
+  update(s => {
+    const hasPaidRefs = s.events.some(e => e.sch === sid && e.status === 'paid');
+    const keep: EventItem[] = [];
+    for (const e of s.events) {
+      if (e.sch === sid && e.status !== 'paid') { removed++; continue; }
+      keep.push(e);
+    }
+    s.events = keep;
+    if (hasPaidRefs) {
+      const sc = s.sch.find(x => x.id === sid);
+      if (sc) { sc.dead = true; sc.paused = true; sc.ex = []; }
+    } else {
+      s.sch = s.sch.filter(sc => sc.id !== sid);
+    }
+  }, true);
+  haptic('warning');
+  closeAll();
+  toast(removed > 0 ? 'Серия удалена · ' + removed + ' платежей' : 'Серия удалена', true);
 }
 
 export function saveDraft(d: Draft, scope: 'this' | 'future' | null) {
@@ -216,37 +255,35 @@ export function saveDraft(d: Draft, scope: 'this' | 'future' | null) {
     if (['exp', 'income', 'pay', 'inc'].includes(d.type)) { s.ui.lastAcc = accId; s.ui.lastCat = catId; }
     if (d.editing) {
       const ev = s.events.find(x => x.id === d.editing); if (!ev) return;
-      if (scope === 'future' && ev.sch) {
-        const sc = s.sch.find(x => x.id === ev.sch);
-        if (sc) {
-          const kind = d.type === 'pay' || d.type === 'inc' ? d.type : sc.kind;
-          const day = +d.date.slice(8, 10) || 1;
-          const rr = d.repeat === 'o' ? { t: 'o' as const, d: d.date }
-            : d.repeat === 'y' ? { t: 'y' as const, m: +d.date.slice(5, 7) - 1, d: day }
-            : d.repeat === 'n' ? { t: 'n' as const, n: Math.max(2, d.n), d: day, a: d.date }
-            : { t: 'm' as const, d: day };
-          const rrChanged = JSON.stringify(sc.rr) !== JSON.stringify(rr);
-          Object.assign(sc, { kind, name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, rr });
-          if (rrChanged) sc.ex = [];
-          // Просроченное pending-вхождение не попадает под regenFuture — обновляем его отдельно.
-          if (ev.date < TODAY && ev.status === 'pending') Object.assign(ev, { kind: kind === 'pay' ? 'pay' : 'inc', name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, note: d.note });
-          regenFuture(s, sc.id);
-        }
-      } else {
-        if (ev.status === 'paid') effect(s, ev, -1);
-        // Перенос даты вхождения серии: старую дату помечаем исключённой, иначе ensure() воскресит дубль.
-        if (ev.sch && ev.date !== d.date) {
-          const sc = s.sch.find(x => x.id === ev.sch);
-          if (sc) { sc.ex = sc.ex || []; if (!sc.ex.includes(ev.date)) sc.ex.push(ev.date); }
-        }
-        Object.assign(ev, { name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, date: d.date, note: d.note });
-        if (ev.kind === 'trf') ev.to = d.to || undefined;
-        if (ev.debt && ev.status === 'pending') {
-          const debt = s.debts.find(x => x.id === ev.debt);
-          if (debt && !debt.hist.length) { debt.amt = d.amt; debt.rem = d.amt; debt.cur = d.cur; debt.due = d.date; }
-        }
-        if (ev.status === 'paid') effect(s, ev, 1);
+      const scFuture = scope === 'future' && ev.sch ? s.sch.find(x => x.id === ev.sch) : null;
+      if (scFuture && !scFuture.dead) {
+        const kind = d.type === 'pay' || d.type === 'inc' ? d.type : scFuture.kind;
+        const day = +d.date.slice(8, 10) || 1;
+        const rr = d.repeat === 'o' ? { t: 'o' as const, d: d.date }
+          : d.repeat === 'y' ? { t: 'y' as const, m: +d.date.slice(5, 7) - 1, d: day }
+          : d.repeat === 'n' ? { t: 'n' as const, n: Math.max(2, d.n), d: day, a: d.date }
+          : { t: 'm' as const, d: day };
+        const rrChanged = JSON.stringify(scFuture.rr) !== JSON.stringify(rr);
+        Object.assign(scFuture, { kind, name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, rr });
+        if (rrChanged) scFuture.ex = [];
+        // Просроченное pending-вхождение не попадает под regenFuture — обновляем его отдельно.
+        if (ev.date < TODAY && ev.status === 'pending') Object.assign(ev, { kind: kind === 'pay' ? 'pay' : 'inc', name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, note: d.note });
+        regenFuture(s, scFuture.id);
+        ok = true; return;
       }
+      if (ev.status === 'paid') effect(s, ev, -1);
+      // Перенос даты вхождения активной серии: старую дату помечаем исключённой, иначе ensure() воскресит дубль.
+      if (ev.sch && ev.date !== d.date) {
+        const sc = s.sch.find(x => x.id === ev.sch);
+        if (sc && !sc.dead) { sc.ex = sc.ex || []; if (!sc.ex.includes(ev.date)) sc.ex.push(ev.date); }
+      }
+      Object.assign(ev, { name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, date: d.date, note: d.note });
+      if (ev.kind === 'trf') ev.to = d.to || undefined;
+      if (ev.debt && ev.status === 'pending') {
+        const debt = s.debts.find(x => x.id === ev.debt);
+        if (debt && !debt.hist.length) { debt.amt = d.amt; debt.rem = d.amt; debt.cur = d.cur; debt.due = d.date; }
+      }
+      if (ev.status === 'paid') effect(s, ev, 1);
       ok = true; return;
     }
     const uid = Math.random().toString(36).slice(2, 10);

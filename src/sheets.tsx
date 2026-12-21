@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import type { State, Sheet, Draft, Currency, AccountType } from './types';
-import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, saveDraft, debtRepay, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
+import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, debtRepay, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
 import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, pISO as pd } from './lib/finance';
 import { money, short, CUR } from './lib/money';
-import { haptic } from './lib/feedback';
+import { haptic, getHapticEnv, hapticReport, testHaptics, type HapticAttempt } from './lib/feedback';
 import Keypad from './components/Keypad';
 import Mascot from './components/Mascot';
 import EvRow, { StatusPill } from './components/EvRow';
@@ -125,7 +125,8 @@ function DraftSheet({ S, data }: { S: State; data: any }) {
       <div style={{ height: 14 }} />
       <button className="btn pri" onClick={() => {
         if (!eff.amt || eff.amt <= 0) { toast('Сумма должна быть больше нуля'); return; }
-        if (eff.editing && S.events.find(x => x.id === eff.editing)?.sch) pushSheet('series', { draft: eff });
+        const srcEv = eff.editing ? S.events.find(x => x.id === eff.editing) : null;
+        if (srcEv?.sch && S.sch.some(sc => sc.id === srcEv.sch && !sc.dead)) pushSheet('series', { draft: eff });
         else saveDraft(eff, null);
       }}>Сохранить</button>
     </>
@@ -152,7 +153,7 @@ function PaySheet({ S, data }: { S: State; data: any }) {
     d.type = e.kind === 'inc' ? 'inc' : e.kind === 'income' ? 'income' : e.kind === 'pay' ? 'pay' : e.kind === 'trf' ? 'trf' : e.kind === 'debt' || e.kind === 'debtin' ? 'debt' : 'exp';
     Object.assign(d, { amt: e.amt, cur: e.cur, cat: e.cat, acc: e.acc, to: e.to || null, date: e.date, name: e.name, note: e.note || '', editing: e.id });
     d.cat = e.kind === 'trf' || e.kind === 'debt' || e.kind === 'debtin' ? null : e.cat;
-    if (s) {
+    if (s && !s.dead) {
       d.repeat = s.rr.t === 'm' ? 'm' : s.rr.t === 'y' ? 'y' : s.rr.t === 'n' ? 'n' : 'o';
       if (s.rr.t === 'n') d.n = s.rr.n;
     } else if (d.type === 'pay' || d.type === 'inc') d.repeat = 'o';
@@ -170,19 +171,20 @@ function PaySheet({ S, data }: { S: State; data: any }) {
         <div className="black" style={{ fontSize: 26, color: isOut(e) || isTrf ? '#1B1430' : '#16A34A' }}>{(isOut(e) ? '−' : isTrf ? '' : '+') + money(e.amt, e.cur, S.settings.privacy).replace('−', '')}</div>
         <div className="b" style={{ marginTop: 2 }}>{e.name}</div>
         <div className="sm mut">{c.name} · {acc(S, e.acc)?.name || ''} · {pd(e.date).getDate()} {MONS[pd(e.date).getMonth()]}</div>
-        <div style={{ marginTop: 8 }}><StatusPill e={e} />{s && s.paused && <span className="pill gry">пауза</span>}</div>
+        <div style={{ marginTop: 8 }}><StatusPill e={e} />{s && !s.dead && s.paused && <span className="pill gry">пауза</span>}</div>
         {e.note && <div className="xs mut" style={{ marginTop: 6 }}>📝 {e.note}</div>}
       </div>
       {e.status !== 'paid' && <>
         <button className="btn grn" style={{ marginTop: 10 }} onClick={() => { pay(e.id); closeAll(); }}>✓ Оплатил</button>
         {e.status === 'pending' && <div className="row" style={{ marginTop: 8, gap: 8 }}>
           <button className="btn sec sm" onClick={() => skip(e.id)}>⏭ Пропустить месяц</button>
-          {s && <button className="btn sec sm" onClick={() => pause(s.id)}>{s.paused ? '▶ Возобновить' : '⏸ Пауза'}</button>}
+          {s && !s.dead && <button className="btn sec sm" onClick={() => pause(s.id)}>{s.paused ? '▶ Возобновить' : '⏸ Пауза'}</button>}
         </div>}
       </>}
       <div className="row" style={{ marginTop: 8, gap: 8 }}>
         {e.kind !== 'debt' && e.kind !== 'debtin' && e.kind !== 'repay' && <button className="btn sec sm" onClick={openDraft}>✏️ Изменить</button>}
         <button className="btn dgr sm" onClick={() => delEvent(e.id)}>🗑 Удалить</button>
+        {e.sch && ((s && !s.dead) || S.events.some(x => x.sch === e.sch && x.status !== 'paid')) && <button className="btn dgr sm" onClick={() => delSeries(e.sch!)}>🗑 Удалить серию</button>}
       </div>
       {!!hist.length && <><div className="sect">История серии</div><div className="card">{hist.map(h => (
         <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} {pd(h.date).getFullYear()}</div><StatusPill e={h} /><div className="amt">{money(h.amt, h.cur, S.settings.privacy)}</div></div>
@@ -465,6 +467,11 @@ function BotSheet({ S }: { S: State }) {
 }
 
 function AboutSheet() {
+  const [test, setTest] = useState<HapticAttempt[] | null>(null);
+  const env = getHapticEnv();
+  const st = hapticReport();
+  const yn = (b: boolean) => b ? 'да' : 'нет';
+  const kindLabel = (k: string) => k === 'light' ? 'impact light' : k === 'medium' ? 'impact medium' : k === 'success' ? 'notification success' : k === 'select' ? 'selection' : k;
   return (
     <><Head t="О приложении" />
       <div className="card" style={{ textAlign: 'center', padding: 22 }}>
@@ -473,6 +480,25 @@ function AboutSheet() {
         <div className="sm mut b">доживу до зарплаты · v1.1</div>
         <div className="sm" style={{ marginTop: 12, lineHeight: 1.7 }}>Показывает, сколько ты платишь и когда, <br />сколько получаешь и сколько останется. <br />Предупреждает, если деньги заканчиваются раньше зарплаты, <br />и напоминает об оплатах через бота.</div>
         <div className="xs mut" style={{ marginTop: 12 }}>сделано с 💜</div>
+      </div>
+      <div className="sect">Хаптика</div>
+      <div className="card" style={{ fontSize: 12, lineHeight: 1.65 }}>
+        <div><span className="mut">platform:</span> <b>{env.platform}</b>{env.mobile ? '' : ' (desktop/web)'}</div>
+        <div><span className="mut">version:</span> <b>{env.version}</b> · isVersionAtLeast('6.1'): <b>{yn(env.atLeast61)}</b></div>
+        <div><span className="mut">HapticFeedback:</span> <b>{env.hasHapticFeedback ? 'есть' : 'нет'}</b> · impact: {yn(env.hasImpact)} · notification: {yn(env.hasNotification)} · selection: {yn(env.hasSelection)}</div>
+        <div><span className="mut">navigator.vibrate:</span> <b>{env.hasVibrate ? 'есть' : 'нет'}</b></div>
+        <div><span className="mut">счётчик вызовов haptic():</span> <b>{st.calls}</b> · последний kind: <b>{st.lastKind || '—'}</b></div>
+        <div><span className="mut">последний вызов:</span> {st.lastResult}</div>
+        <div><span className="mut">последняя ошибка:</span> {st.lastError || 'нет'}</div>
+        <button className="btn sec sm" style={{ marginTop: 10 }} onClick={() => setTest(testHaptics())}>📳 Проверить вибрацию</button>
+        {test && <div style={{ marginTop: 8 }}>{test.map((r, i) => (
+          <div key={i} className="xs" style={{ marginTop: 4, color: r.ok ? '#15803D' : 'var(--mut)' }}>
+            <b>{kindLabel(r.kind)}:</b> {r.message}{r.error ? ' · ошибка: ' + r.error : ''}
+          </div>
+        ))}</div>}
+        <div className="xs mut" style={{ marginTop: 10, lineHeight: 1.5 }}>
+          Вибрация возможна только на реальном телефоне в Telegram (iOS/Android) с включёнными системными тактильными сигналами. В Telegram Desktop и браузере на ПК мотора нет — вибрации не будет.
+        </div>
       </div>
     </>
   );

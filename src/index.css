@@ -121,3 +121,12 @@ label.fl{display:block;font-size:11px;font-weight:900;color:var(--mut);margin:12
 input[type=range]{width:100%;accent-color:var(--pri)}
 input[type=time]{border:1.5px solid var(--line);border-radius:10px;padding:7px 9px;font-family:inherit;font-weight:800;background:var(--surf);color:var(--ink)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Свайп-удаление строк в списке платежей */
+.swipe-wrap{position:relative;overflow:hidden;touch-action:pan-y}
+.swipe-del{position:absolute;top:0;right:0;bottom:0;width:90px;border:0;border-radius:12px;background:var(--red);color:#fff;font-family:inherit;font-weight:900;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:0;pointer-events:none}
+.swipe-del.open{pointer-events:auto}
+.swipe-content{position:relative;z-index:1;background:var(--surf);touch-action:pan-y;transition:transform 220ms cubic-bezier(.22,.61,.36,1);will-change:transform}
+.swipe-content.dragging{transition:none}
+.swipe-content > .payrow{border-bottom:1px dashed var(--line);user-select:none;-webkit-user-select:none;touch-action:pan-y}
+.swipe-wrap:last-child .payrow{border-bottom:0}
+.payrow .replab{font-size:10px;font-weight:800;color:var(--pri);margin-top:2px;line-height:1.25}
