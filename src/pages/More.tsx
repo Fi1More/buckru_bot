@@ -33,7 +33,7 @@ export default function More() {
         <Mi a="rates" ic="💱" bg="#DCFCE7" t="Курсы валют" s={'USD ' + S.rates.USD.toFixed(3) + ' · RUB ' + S.rates.RUB.toFixed(4)} />
         <Mi a="settings" ic="⚙️" bg="#EDE9FE" t="Настройки" s="пуши, подушка, модель, вид" />
         <Mi ic="📤" bg="#E0F2FE" t="Экспорт CSV" s="выгрузить операции" onClick={exportCsv} />
-        <Mi a="about" ic="👾" bg="#F1F0F5" t="О приложении" s="Buckru v1.1" />
+        <Mi a="about" ic="👾" bg="#F1F0F5" t="О приложении" s="Buckru v1.2" />
       </div>
     </div>
   );

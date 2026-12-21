@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { State, Sheet, Draft, Currency, AccountType } from './types';
 import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, debtRepay, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
@@ -468,8 +468,16 @@ function BotSheet({ S }: { S: State }) {
 
 function AboutSheet() {
   const [test, setTest] = useState<HapticAttempt[] | null>(null);
-  const env = getHapticEnv();
-  const st = hapticReport();
+  const [debug, setDebug] = useState(false);
+  const taps = useRef({ n: 0, last: 0 });
+  // Секретная диагностика: 6 тапов по номеру версии (пауза между тапами > 2 c сбрасывает счётчик).
+  const tapVersion = () => {
+    const now = Date.now();
+    taps.current = now - taps.current.last > 2000 ? { n: 1, last: now } : { n: taps.current.n + 1, last: now };
+    if (taps.current.n >= 6) { setDebug(true); taps.current = { n: 0, last: 0 }; }
+  };
+  const env = debug ? getHapticEnv() : null;
+  const st = debug ? hapticReport() : null;
   const yn = (b: boolean) => b ? 'да' : 'нет';
   const kindLabel = (k: string) => k === 'light' ? 'impact light' : k === 'medium' ? 'impact medium' : k === 'success' ? 'notification success' : k === 'select' ? 'selection' : k;
   return (
@@ -477,29 +485,31 @@ function AboutSheet() {
       <div className="card" style={{ textAlign: 'center', padding: 22 }}>
         <Mascot mood="happy" size={110} />
         <div className="black" style={{ fontSize: 24, color: 'var(--vio)', marginTop: 8 }}>Buckru</div>
-        <div className="sm mut b">доживу до зарплаты · v1.1</div>
+        <div className="sm mut b">доживу до зарплаты · <span onClick={tapVersion} style={{ cursor: 'default', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}>v1.2</span></div>
         <div className="sm" style={{ marginTop: 12, lineHeight: 1.7 }}>Показывает, сколько ты платишь и когда, <br />сколько получаешь и сколько останется. <br />Предупреждает, если деньги заканчиваются раньше зарплаты, <br />и напоминает об оплатах через бота.</div>
         <div className="xs mut" style={{ marginTop: 12 }}>сделано с 💜</div>
       </div>
-      <div className="sect">Хаптика</div>
-      <div className="card" style={{ fontSize: 12, lineHeight: 1.65 }}>
-        <div><span className="mut">platform:</span> <b>{env.platform}</b>{env.mobile ? '' : ' (desktop/web)'}</div>
-        <div><span className="mut">version:</span> <b>{env.version}</b> · isVersionAtLeast('6.1'): <b>{yn(env.atLeast61)}</b></div>
-        <div><span className="mut">HapticFeedback:</span> <b>{env.hasHapticFeedback ? 'есть' : 'нет'}</b> · impact: {yn(env.hasImpact)} · notification: {yn(env.hasNotification)} · selection: {yn(env.hasSelection)}</div>
-        <div><span className="mut">navigator.vibrate:</span> <b>{env.hasVibrate ? 'есть' : 'нет'}</b></div>
-        <div><span className="mut">счётчик вызовов haptic():</span> <b>{st.calls}</b> · последний kind: <b>{st.lastKind || '—'}</b></div>
-        <div><span className="mut">последний вызов:</span> {st.lastResult}</div>
-        <div><span className="mut">последняя ошибка:</span> {st.lastError || 'нет'}</div>
-        <button className="btn sec sm" style={{ marginTop: 10 }} onClick={() => setTest(testHaptics())}>📳 Проверить вибрацию</button>
-        {test && <div style={{ marginTop: 8 }}>{test.map((r, i) => (
-          <div key={i} className="xs" style={{ marginTop: 4, color: r.ok ? '#15803D' : 'var(--mut)' }}>
-            <b>{kindLabel(r.kind)}:</b> {r.message}{r.error ? ' · ошибка: ' + r.error : ''}
+      {debug && env && st && <>
+        <div className="sect">Диагностика</div>
+        <div className="card" style={{ fontSize: 12, lineHeight: 1.65 }}>
+          <div><span className="mut">platform:</span> <b>{env.platform}</b>{env.mobile ? '' : ' (desktop/web)'}</div>
+          <div><span className="mut">version:</span> <b>{env.version}</b> · isVersionAtLeast('6.1'): <b>{yn(env.atLeast61)}</b></div>
+          <div><span className="mut">HapticFeedback:</span> <b>{env.hasHapticFeedback ? 'есть' : 'нет'}</b> · impact: {yn(env.hasImpact)} · notification: {yn(env.hasNotification)} · selection: {yn(env.hasSelection)}</div>
+          <div><span className="mut">navigator.vibrate:</span> <b>{env.hasVibrate ? 'есть' : 'нет'}</b></div>
+          <div><span className="mut">счётчик вызовов haptic():</span> <b>{st.calls}</b> · последний kind: <b>{st.lastKind || '—'}</b></div>
+          <div><span className="mut">последний вызов:</span> {st.lastResult}</div>
+          <div><span className="mut">последняя ошибка:</span> {st.lastError || 'нет'}</div>
+          <button className="btn sec sm" style={{ marginTop: 10 }} onClick={() => setTest(testHaptics())}>📳 Проверить вибрацию</button>
+          {test && <div style={{ marginTop: 8 }}>{test.map((r, i) => (
+            <div key={i} className="xs" style={{ marginTop: 4, color: r.ok ? '#15803D' : 'var(--mut)' }}>
+              <b>{kindLabel(r.kind)}:</b> {r.message}{r.error ? ' · ошибка: ' + r.error : ''}
+            </div>
+          ))}</div>}
+          <div className="xs mut" style={{ marginTop: 10, lineHeight: 1.5 }}>
+            Вибрация возможна только на реальном телефоне в Telegram (iOS/Android) с включёнными системными тактильными сигналами. В Telegram Desktop и браузере на ПК мотора нет — вибрации не будет.
           </div>
-        ))}</div>}
-        <div className="xs mut" style={{ marginTop: 10, lineHeight: 1.5 }}>
-          Вибрация возможна только на реальном телефоне в Telegram (iOS/Android) с включёнными системными тактильными сигналами. В Telegram Desktop и браузере на ПК мотора нет — вибрации не будет.
         </div>
-      </div>
+      </>}
     </>
   );
 }
