@@ -11,6 +11,7 @@ export interface SqlDB {
 export interface KVStore {
   get(k: string): Promise<string | null>;
   put(k: string, v: string, o?: { expirationTtl?: number }): Promise<void>;
+  delete?(k: string): Promise<void>;
 }
 export interface RateLimitBinding {
   limit(input: { key: string }): Promise<{ success: boolean }>;
@@ -44,6 +45,16 @@ export function minskParts(d: Date) {
     minute: Number(p.minute),
   };
 }
+export const minskIso = (date: string, hm: string): string => {
+  const [y, m, d] = date.split('-').map(Number);
+  const [hh, mm] = hm.split(':').map(Number);
+  const wallAsUtc = Date.UTC(y, m - 1, d, hh, mm, 0, 0);
+  const p = minskParts(new Date(wallAsUtc));
+  const [py, pm, pd] = p.date.split('-').map(Number);
+  const localAsUtc = Date.UTC(py, pm - 1, pd, p.hour, Number(p.hm.slice(3, 5)), 0, 0);
+  const offset = localAsUtc - wallAsUtc;
+  return new Date(wallAsUtc - offset).toISOString();
+};
 export const todayMinsk = () => minskParts(new Date()).date;
 export const addDays = (iso: string, n: number) => {
   const [y, m, d] = iso.split('-').map(Number);

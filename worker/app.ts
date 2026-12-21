@@ -1,6 +1,7 @@
 import type { Env, Ctx, Snap, SqlStmt, TgUpdate } from './types';
 import { todayMinsk } from './types';
 import { handleUpdate } from './telegram';
+import { runCron } from './cron';
 import { validateSnapshot, SNAPSHOT_MAX_BYTES } from './validate';
 
 export { validateSnapshot, SNAPSHOT_MAX_BYTES };
@@ -737,6 +738,18 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
       }
       ctx.waitUntil(handleUpdate(env, parsed.value).catch(() => {}));
       return reply({ ok: true });
+    }
+
+    // ВРЕМЕННЫЙ debug-роут для диагностики cron-пушей. Защищён WEBHOOK_SECRET.
+    // Удалить после подтверждения починки (см. HANDOFF.md).
+    if (p === '/api/debug-cron' && req.method === 'POST') {
+      if (!(await allowRequest(env, RATE.webhook, clientIp(req)))) return tooMany();
+      const secret = req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+      if (!env.WEBHOOK_SECRET || !safeEqual(secret, env.WEBHOOK_SECRET)) {
+        return reply({ ok: false }, 403);
+      }
+      const report = await runCron(env, new Date(), 'debug');
+      return reply({ ok: true, ...report });
     }
 
     if (p.startsWith('/api/')) {
