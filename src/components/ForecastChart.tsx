@@ -2,10 +2,11 @@ import React from 'react';
 import type { Currency } from '../types';
 import type { State } from '../types';
 import type { Projection } from '../lib/finance';
-import { TODAY, addD, pISO, MONS, toBase } from '../lib/finance';
+import { TODAY, addD, pISO, MONS, fromB } from '../lib/finance';
 import { short } from '../lib/money';
 
-export function ForecastChart({ S, pr }: { S: State; pr: Projection }) {
+export function ForecastChart({ S, pr, cur = S.settings.base }: { S: State; pr: Projection; cur?: Currency }) {
+  const fmt = (cByn: number) => short(Math.round(fromB(S, cByn, cur)), cur, S.settings.privacy);
   const W = 360, H = 176, L = 8, R = 8, T = 16, B = 24, n = pr.days;
   const all = [...pr.p10, ...pr.p90, S.settings.buffer, 0];
   let mn = Math.min(...all), mx = Math.max(...all); const pd = (mx - mn) * .08 || 1000; mn -= pd; mx += pd;
@@ -24,11 +25,11 @@ export function ForecastChart({ S, pr }: { S: State; pr: Projection }) {
       <path d={corr} fill="rgba(124,58,237,.14)" />
       {mn < 0 && mx > 0 && <line x1={L} x2={W - R} y1={zy} y2={zy} stroke="#EF4444" strokeWidth="1" strokeDasharray="3 4" opacity=".5" />}
       <line x1={L} x2={W - R} y1={by} y2={by} stroke="#F59E0B" strokeWidth="1.4" strokeDasharray="5 4" />
-      <text x={W - R} y={by - 4} fontSize="9" fontWeight="800" fill="#B45309" textAnchor="end">подушка {short(toBase(S, S.settings.buffer), S.settings.base, S.settings.privacy)}</text>
+      <text x={W - R} y={by - 4} fontSize="9" fontWeight="800" fill="#B45309" textAnchor="end">подушка {fmt(S.settings.buffer)}</text>
       <path d={line} fill="none" stroke="url(#flg)" strokeWidth="2.6" strokeLinecap="round" />
       {pr.marks.map((m, i) => <circle key={i} cx={x(m.i)} cy={y(pr.p50[m.i])} r="3.4" fill={m.up ? '#16A34A' : '#EF4444'} stroke="#fff" strokeWidth="1.4" />)}
       <circle cx={x(mi)} cy={y(pr.p50[mi])} r="4.6" fill={pr.minVal < S.settings.buffer ? '#EF4444' : '#7C3AED'} stroke="#fff" strokeWidth="2" />
-      <text x={mxX} y={myY} fontSize="10" fontWeight="900" fill={pr.minVal < S.settings.buffer ? '#B91C1C' : '#6D28D9'} textAnchor="middle">мин {short(toBase(S, pr.minVal), S.settings.base, S.settings.privacy)} · {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]}</text>
+      <text x={mxX} y={myY} fontSize="10" fontWeight="900" fill={pr.minVal < S.settings.buffer ? '#B91C1C' : '#6D28D9'} textAnchor="middle">мин {fmt(pr.minVal)} · {pISO(pr.minDate).getDate()} {MONS[pISO(pr.minDate).getMonth()]}</text>
       {[0, Math.floor(n / 2), n - 1].map(i => { const d = pISO(addD(TODAY, i)); return <text key={i} x={x(i)} y={H - 6} fontSize="9" fontWeight="800" fill="#8B87A0" textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{d.getDate()} {MONS[d.getMonth()]}</text>; })}
     </svg>
   );

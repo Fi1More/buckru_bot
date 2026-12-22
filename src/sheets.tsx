@@ -69,7 +69,7 @@ function KeypadSheet({ S, data }: { S: State; data: any }) {
             if (sh.length && sh[sh.length - 1].kind === 'keypad') closeSheet();
             else if (sh.some(x => x.kind === 'keypad')) {
               // cb мог открыть другую шторку (например, «Сначала добавь счёт») — убираем именно клавиатуру, не закрывая новый слой.
-              update(s => { const idx = s.sheets.map(x => x.kind).lastIndexOf('keypad'); if (idx >= 0) s.sheets = s.sheets.filter((_, i) => i !== idx); });
+              update(s => { const idx = s.sheets.map(x => x.kind).lastIndexOf('keypad'); if (idx >= 0) s.sheets = s.sheets.filter((_, i) => i !== idx); }, false, false);
             }
             // Если cb сам показал тост (например, «Закинуто в копилку» / «Долг обновлён»), второй не дублируем.
             // silent: значение сразу видно в форме под клавиатурой — всплывашка не нужна.

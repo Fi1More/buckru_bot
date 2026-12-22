@@ -61,7 +61,7 @@ export default function Analytics() {
         </div>; })() : <div className="empty"><i>🫙</i>Расходов в этом месяце пока нет.</div>}
       </div>
       <div className="sect fu">Прогноз · 90 дней</div>
-      <div className="card fu"><ForecastChart S={S} pr={pr} />
+      <div className="card fu"><ForecastChart S={S} pr={pr} cur={cur} />
         <div className="grid2" style={{ marginTop: 8 }}>
           <div className="metric"><div className="l">P(ниже подушки)</div><div className="v" style={{ color: pr.gap > 30 ? '#EF4444' : '#F59E0B' }}>{pr.gap}%</div><div className="s">600 сценариев</div></div>
           <div className="metric"><div className="l">P(ниже нуля)</div><div className="v" style={{ color: pr.zero > 10 ? '#EF4444' : '#16A34A' }}>{pr.zero}%</div><div className="s">разброс расходов ±{S.settings.spread}%</div></div>

@@ -78,12 +78,12 @@ export function useStore(): State {
 }
 export function get(): State { return state; }
 
-export function update(fn: (s: State) => void, undoable = false) {
+export function update(fn: (s: State) => void, undoable = false, sync = true) {
   if (undoable) lastUndo = domainSnap(state);
   fn(state);
   state = { ...state };
   persist(); notify();
-  markDirty(); // СИНК: каждая мутация уезжает на сервер (дебаунс внутри)
+  if (sync) markDirty(); // СИНК: изменения домена уезжают на сервер (дебаунс внутри)
 }
 
 export function toast(msg: string, undoable = false) {
@@ -93,9 +93,9 @@ export function toast(msg: string, undoable = false) {
     // Отменить можно только последнее действие: старые кнопки «Отменить» убираем.
     const keep = snap ? s.toasts.filter(t => !t.undo) : s.toasts;
     s.toasts = [...keep, { id: toastId++, msg, undo: !!snap, snap: snap || undefined }];
-  });
+  }, false, false);
   const id = toastId - 1;
-  setTimeout(() => update(s => { s.toasts = s.toasts.filter(t => t.id !== id); }), 4200);
+  setTimeout(() => update(s => { s.toasts = s.toasts.filter(t => t.id !== id); }, false, false), 4200);
 }
 
 export function undo(id?: number) {
@@ -109,12 +109,12 @@ export function undo(id?: number) {
 }
 
 /* sheets */
-export const pushSheet = (kind: string, data: any = {}) => update(s => { s.sheets = [...s.sheets, { kind, data }]; });
-export const replaceSheet = (kind: string, data: any = {}) => update(s => { if (s.sheets.length) s.sheets = [...s.sheets.slice(0, -1), { kind, data }]; else s.sheets = [{ kind, data }]; });
-export const closeSheet = () => update(s => { s.sheets = s.sheets.slice(0, -1); });
-export const closeAll = () => update(s => { s.sheets = []; });
-export const setTab = (t: string) => update(s => { s.tab = t; });
-export const setUi = (p: Partial<State['ui']>) => update(s => { s.ui = { ...s.ui, ...p }; });
+export const pushSheet = (kind: string, data: any = {}) => update(s => { s.sheets = [...s.sheets, { kind, data }]; }, false, false);
+export const replaceSheet = (kind: string, data: any = {}) => update(s => { if (s.sheets.length) s.sheets = [...s.sheets.slice(0, -1), { kind, data }]; else s.sheets = [{ kind, data }]; }, false, false);
+export const closeSheet = () => update(s => { s.sheets = s.sheets.slice(0, -1); }, false, false);
+export const closeAll = () => update(s => { s.sheets = []; }, false, false);
+export const setTab = (t: string) => update(s => { s.tab = t; }, false, false);
+export const setUi = (p: Partial<State['ui']>) => update(s => { s.ui = { ...s.ui, ...p }; }, false, false);
 export const setSetting = (k: keyof State['settings'], v: any) => update(s => { (s.settings as any)[k] = v; });
 
 /* domain */
@@ -482,7 +482,7 @@ if (typeof window !== 'undefined') {
 }
 if (typeof window !== 'undefined') {
   (window as any).__buckru_apply = (snap: any) => {
-    state = { ...state, ...snap, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
+    state = { ...state, ...snap, ui: state.ui, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
     ensure(state, TODAY, addD(TODAY, 150));
     persist(); notify();
   };

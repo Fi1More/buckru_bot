@@ -461,6 +461,12 @@ const KIND_TO_DB: Record<string, string> = {
 
 const CUR_OK = (c: string) => (c === 'USD' || c === 'RUB' ? c : 'BYN');
 
+// Реляционная проекция хранит id с префиксом пользователя: PK в 0001 общие
+// на всю таблицу, а id категорий (c0..c27) и короткие id событий могут
+// совпадать у разных пользователей. JSON-снимок и callback_data остаются
+// с исходными id.
+const dbId = (uid: number, id: string) => `${uid}:${id}`;
+
 export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<string> {
   const now = new Date().toISOString();
   const st: SqlStmt[] = [];
@@ -488,7 +494,7 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
         `INSERT INTO accounts (id, user_id, name, icon, currency, type, balance, target, archived)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`
       ).bind(
-        a.id,
+        dbId(uid, a.id),
         uid,
         a.name || 'Счёт',
         a.icon || '💳',
@@ -508,7 +514,7 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
         `INSERT INTO categories (id, user_id, name, icon, kind, color, envelope_monthly, archived)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)`
       ).bind(
-        c.id,
+        dbId(uid, c.id),
         uid,
         c.name || 'Категория',
         c.icon || '🗂️',
@@ -527,7 +533,7 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
         `INSERT INTO debts (id, user_id, direction, person, amount, remaining, currency, due_date, note)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`
       ).bind(
-        d.id,
+        dbId(uid, d.id),
         uid,
         d.dir === 'owed' ? 'owed' : 'owe',
         d.person || '',
@@ -558,12 +564,12 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
          (id, user_id, kind, name, category_id, account_id, amount, currency, rrule, paused)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`
       ).bind(
-        s.id,
+        dbId(uid, s.id),
         uid,
         s.kind === 'inc' ? 'income' : 'payment',
         s.name || '',
-        s.cat || null,
-        s.acc || null,
+        s.cat ? dbId(uid, s.cat) : null,
+        s.acc ? dbId(uid, s.acc) : null,
         Math.round(s.amt || 0),
         CUR_OK(s.cur),
         JSON.stringify(rrule),
@@ -581,20 +587,20 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
           amount, currency, date, status, paid_at, debt_id, note, updated_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)`
       ).bind(
-        e.id,
+        dbId(uid, e.id),
         uid,
-        e.sch || null,
+        e.sch ? dbId(uid, e.sch) : null,
         KIND_TO_DB[e.kind] || 'oneoff_exp',
         e.name || '',
-        e.cat || null,
-        e.acc || null,
-        e.to || null,
+        e.cat ? dbId(uid, e.cat) : null,
+        e.acc ? dbId(uid, e.acc) : null,
+        e.to ? dbId(uid, e.to) : null,
         Math.round(e.amt || 0),
         CUR_OK(e.cur),
         e.date,
         e.status || 'pending',
         e.paidAt || null,
-        e.debt || null,
+        e.debt ? dbId(uid, e.debt) : null,
         e.note || '',
         now
       )

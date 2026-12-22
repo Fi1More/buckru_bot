@@ -281,8 +281,10 @@ export async function handleUpdate(env: Env, u: TgUpdate) {
   const [act, eid] = String(cq.data).split(':');
   const uid = Number(cq.from?.id || 0);
   if (!uid || !eid) { await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Некорректная кнопка' }); return; }
-  const owner = await env.DB.prepare('SELECT user_id FROM events WHERE id=?1').bind(eid).first<{ user_id: number }>();
-  if (!owner || owner.user_id !== uid) {
+  const snapshot = await readSnap(env, uid);
+  const eventsList = snapshot?.snap?.events;
+  const mine = Array.isArray(eventsList) && eventsList.some((e: any) => e?.id === eid);
+  if (!mine) {
     await tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Это не твой платёж' });
     return;
   }
