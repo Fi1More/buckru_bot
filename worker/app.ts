@@ -728,6 +728,10 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
       if (!(await allowRequest(env, RATE.webhook, clientIp(req)))) return tooMany();
       const secret = req.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
       if (!env.WEBHOOK_SECRET || !safeEqual(secret, env.WEBHOOK_SECRET)) {
+        console.warn('[buckru telegram]', JSON.stringify({
+          where: 'webhook', reason: 'bad_secret',
+          has_header: !!secret, has_env: !!env.WEBHOOK_SECRET,
+        }));
         return reply({ ok: false }, 403);
       }
       const parsed = await readJsonLimited(req, 64 * 1024);
@@ -735,7 +739,13 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
       if (!parsed.ok || !validateTgUpdate(parsed.value)) {
         return reply({ ok: false, error: 'invalid update' }, 400);
       }
-      ctx.waitUntil(handleUpdate(env, parsed.value).catch(() => {}));
+      ctx.waitUntil(handleUpdate(env, parsed.value).catch((e: any) => {
+        console.error('[buckru telegram]', JSON.stringify({
+          where: 'handleUpdate',
+          name: e?.name || null,
+          error: String(e?.message || e).slice(0, 300),
+        }));
+      }));
       return reply({ ok: true });
     }
 

@@ -219,6 +219,14 @@ wrangler.toml, migrations/**; применяет D1-миграции и депл
       `skipped_reason=no_events` (платёж был 21 декабря), без секрета `403`.
       Старая тестовая строка дедупа id=1 за 21.12 точным DELETE удалена;
       данные пользователя не трогались.
+    - Кнопки `✅ / ⏰ Позже / ❌` не срабатывали (22.12): `getWebhookInfo`
+      показал `Wrong response from the webhook: 403 Forbidden` — Telegram
+      присылал callback_update без актуального `secret_token`, worker отвечал
+      403 на webhook. Исправлено: `setWebhook` заново с
+      `secret_token = WEBHOOK_SECRET` и `allowed_updates=["message","callback_query"]`;
+      `getWebhookInfo` без `last_error`, `pending_update_count=0`.
+      В `worker/app.ts` добавлены логи `[buckru telegram]` для `bad_secret`
+      и ошибок `handleUpdate` (раньше `catch(() => {})` их глотал).
 - Долги/копилки/счета: архивирование и возврат счетов/категорий, защита
   последнего non-goal счёта, конвертация баланса/цели при смене валюты,
   конверты категорий (0 = нет).
@@ -339,6 +347,10 @@ wrangler.toml, migrations/**; применяет D1-миграции и депл
    дубля; при ошибке Telegram — `sent_at=null`, `telegram_error_code` в
    логах `[buckru cron]`/`[buckru telegram]`, ретрай по backoff; `Позже` —
    snooze +3ч, `Не оплачено` — 18:00/06:00 Минска; `Оплатил` — `paid`.
+   После любых перевыпусков/смены `WEBHOOK_SECRET` или повторного `setWebhook`
+   проверять `getWebhookInfo` (нет `last_error`, `pending_update_count=0`) и
+   что webhook зарегистрирован с `secret_token`; признак дрейфа в логах —
+   `[buckru telegram] {"where":"webhook","reason":"bad_secret"}`.
 3. Ручные действия по безопасности в Cloudflare/GitHub: проверить, что
    `BOT_TOKEN`/`WEBHOOK_SECRET` не светились (gitleaks чист); при желании
    ротировать через BotFather; включить Cloudflare WAF Rate Limiting rules
