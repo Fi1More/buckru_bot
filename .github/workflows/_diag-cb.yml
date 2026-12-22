@@ -7,14 +7,23 @@ jobs:
   diag:
     runs-on: ubuntu-latest
     steps:
-      - name: Telegram webhook info
+      - name: Check worker secret and set Telegram webhook secret
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
         run: |
           set -e
+          echo "=== worker webhook secret check (expect 400 = secret accepted) ==="
+          curl -sS -o /dev/null -w "%{http_code}\n" -X POST "https://buckru.viportbot.workers.dev/api/telegram/webhook" \
+            -H "X-Telegram-Bot-Api-Secret-Token: $WEBHOOK_SECRET" \
+            -H "Content-Type: application/json" \
+            --data '{"update_id":0}'
+          echo "=== setWebhook with secret_token ==="
+          curl -sS "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
+            --data-urlencode "url=https://buckru.viportbot.workers.dev/api/telegram/webhook" \
+            --data-urlencode "secret_token=${WEBHOOK_SECRET}" \
+            --data-urlencode 'allowed_updates=["message","callback_query"]'
+          echo
           echo "=== getWebhookInfo ==="
           curl -sS "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
-          echo
-          echo "=== getMe ==="
-          curl -sS "https://api.telegram.org/bot${BOT_TOKEN}/getMe"
           echo
