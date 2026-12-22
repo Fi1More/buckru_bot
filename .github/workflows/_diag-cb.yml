@@ -1,0 +1,20 @@
+name: Diag Callback (temporary)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Telegram webhook info
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          set -e
+          echo "=== getWebhookInfo ==="
+          curl -sS "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
+          echo
+          echo "=== getMe ==="
+          curl -sS "https://api.telegram.org/bot${BOT_TOKEN}/getMe"
+          echo
