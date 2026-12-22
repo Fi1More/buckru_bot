@@ -42,6 +42,8 @@ wrangler.toml, migrations/**; применяет D1-миграции и депл
   (schema/refs/limits). CORS только для prod/dev origin, без wildcard.
   Webhook проверяет `X-Telegram-Bot-Api-Secret-Token`, размер и структуру Update.
   Rate limiting: опциональный binding `RATE_LIMITER` + in-memory fallback.
+  Временный `/api/debug-cron` добавлялся только на время диагностики cron и
+  удалён (2026-12-22) после проверки; в проде его нет.
 
 ## Сделано (фронтенд + бэкенд, main)
 - Валюта: `effect()` конвертирует сумму события в валюту счёта через `conv()`
@@ -129,6 +131,94 @@ wrangler.toml, migrations/**; применяет D1-миграции и депл
     устройстве обязательна** (см. Next).
   - `playCoin()` (стеклянный синтез) и unlock-слушатели из `origin/main`
     сохранены при разрешении конфликта.
+- **Cron-пуши: диагностика и починка (коммит `e459dbe`, 2026-12-21..22)**:
+  - Подтверждённые гипотезы по фактам D1/кода/прод-логов:
+    - H1: cron-триггер есть — Cloudflare API вернул `*/15 * * * *`;
+      воркер деплоился (`d9c560d` от 2026-12-18); `wrangler.toml` `[triggers]`
+      уже был корректен.
+    - H2: `worker/index.ts` экспортирует `scheduled` и вызывает
+      `ctx.waitUntil(handleScheduled(event, env))` — не проблема.
+    - H3: было строгое `(u.push_time || '09:00') !== mp.hm` — при произвольном
+      времени пуш бы терялся. Сейчас окно `now_hm >= push_time`, дедуп по дате
+      Europe/Minsk и виду пуша (`today`/`tomorrow`), а не по точному равенству.
+    - H4 (главная причина сбоя 21.12): `send_after` строили из минского
+      `push_time` как UTC (`09:00` Минск → `2026-12-21T09:00:00.000Z` = 12:00
+      Минска), поэтому пуш ушёл на 3 часа позже; `todayMinsk()` брался от
+      `new Date()`, а не от `event.scheduledTime`. Сейчас `minskIso(date, hm)`
+      в `worker/types.ts` переводит Europe/Minsk → UTC (`09:00` → `06:00Z`);
+      `runCron` считает `now`/`today`/`hm` от переданного момента; старые
+      неотправленные строки очереди с кривым `send_after` автоматически
+      лечатся при совпадении даты. Callback `n` (overdue) также переведён на
+      `minskIso` (18:00 и 06:00 Минска), snooze остался `+3h` ISO.
+    - H5: snapshot хранит `kind: 'pay'` (в SQL `events.kind = 'payment'` через
+      `writeSnap`), поэтому фильтр cron по snapshot: `pay`, `debt`,
+      `repay + dir === 'owe'`; `inc` не попадает. В D1 у `1337226150` было
+      `push_time="09:00"`, `early_reminder=0`, pending `ksow61j3` (`pay`,
+      Apple One, 2026-12-21, 1695 USD).
+    - H6/H7: `tg()` возвращал JSON без проверки `ok`; `drainPushQueue`
+      игнорировал результат и безусловно ставил `sent_at` (при пустом
+      `BOT_TOKEN` и ошибках Telegram строка становилась ложно отправленной,
+      ошибки не логировались). Сейчас `tg()` возвращает `ok/error_code/
+      description/http_status`, `sendDue` логирует `[buckru telegram]`,
+      `sent_at` пишется только после успешного ответа Telegram; 403/400
+      терминальны (403 дополнительно помечает пользователя в KV
+      `push_blocked:<uid>`), транзиентные ошибки — backoff `15..180` мин,
+      `attempts` и максимум 8 попыток, 429 учитывает `parameters.retry_after`.
+      `/start` снимает KV-блок и сбрасывает терминальный статус сегодняшних
+      (по Минску) неотправленных пушей, чтобы сегодняшнее напоминание могло дойти.
+    - H8/H9: `early_reminder=0` — ветка «завтра» не применялась; при `early=1`
+      раннее напоминание уходит отдельным пухом `tomorrow` (без кнопок) с
+      независимым дедупом. `push_queue` id=1 (`today`, `ksow61j3`,
+      `send_after=2026-12-21T09:00:00.000Z`) на момент диагностики был
+      `sent_at=null`, но в 12:00:56 Минска (09:00:56Z) старый воркер его
+      отправил/пометил `sent_at=2026-12-21T09:00:56.000Z`.
+  - Что изменено:
+    - `worker/types.ts`: `minskIso`, `KVStore.delete?` (и `put` с `expirationTtl` как fallback для очистки KV-блока).
+    - `worker/cron.ts`: `runCron` (окно `>=`, дедуп по дате+kind, лечение
+      stale `send_after`, per-user `try/catch` + `error` в отчёте, отчёт
+      `CronReport`/`CronUserReport`), структурные логи `[buckru cron]` с
+      `now_utc, now_minsk, users, user_id, date, push_time, early,
+      window_open, matched_events, sent, skipped_reason, telegram_error_code,
+      telegram_description`; `report.sent` считает только доставки
+      `today`/`tomorrow` (snooze/overdue не учитываются).
+    - `worker/telegram.ts`: проверка ответа Telegram, `sendDue`,
+      `drainPushQueue` с атомарным claim (`claimed_at`, stale 10 мин),
+      терминальными `failed_at`, ретраями (`attempts`, `next_attempt_at`,
+      `last_error_code`, `last_error`), `findQueuedPushByDate` с расширенными
+      полями, `resetFailedPushes` для `/start`, `clearPushBlocked` через
+      `KV.delete`, обновлённые overdue-времена.
+    - `migrations/0005_push_queue_state.sql`: аддитивные колонки
+      `claimed_at, attempts, next_attempt_at, failed_at, last_error_code,
+      last_error` + индекс `idx_push_queue_due`; применена на проде
+      автоматически Deploy Worker (run `50768845157`, success) до деплоя
+      воркера.
+    - `worker/app.ts`: временный `POST /api/debug-cron` (проверка
+      `X-Telegram-Bot-Api-Secret-Token` через `safeEqual` + `WEBHOOK_SECRET`,
+      отчёт по каждому пользователю, без дублей при дедупе) — **удалён**
+      после ручной проверки; временный `.github/workflows/_diag-cron.yml`
+      также **удалён** из репозитория.
+  - Проверки:
+    - Локальный харнесс (14 сценариев: TZ, отправка в 09:00 Минска,
+      дедуп в тот же день, ошибка 401 не оставляет `sent_at` + backoff-ретрай,
+      окно `>=` для 09:07, лечение старой строки `09:00Z`, 403 + `/start`,
+      терминальные строки не блокируют очередь, snooze не в `sent`,
+      конкурентный claim = 1 отправка, early reminder, смена `push_time`,
+      фильтр `pay` vs `inc`, изоляция ошибки пользователя) — PASS.
+    - `npm run typecheck` и `npm run build` зелёные. Ревьюер: первый раунд
+      `REQUEST_CHANGES` (head-of-line очередь, stale anchor, счёт `sent`,
+      гонки drain, per-user catch, HANDOFF) → все BLOCKER/WARN исправлены →
+      повторный `APPROVE`; после `APPROVE` исправлен WARN про `/start`
+      (сброс `failed_at` для неотправленных строк) и NIT (400 терминален,
+      лимит попыток, `retry_after` 429, индекс).
+    - Прод: Deploy Worker `50768845157` success (миграция 0005 + деплой).
+      Ручной прогон `POST /api/debug-cron` 2026-12-21 (run `50768957217`) в
+      12:22 Минска: `already_sent_today` (строка id=1 уже была отправлена
+      старым воркером в 12:00:56 Минска; дубля нет), без секрета `403`.
+      Ручной прогон 2026-12-22 (run `50990086499`) в 09:25 Минска:
+      `now_minsk=2026-12-22 09:25`, `window.open=true`, `matched_events=0`,
+      `skipped_reason=no_events` (платёж был 21 декабря), без секрета `403`.
+      Старая тестовая строка дедупа id=1 за 21.12 точным DELETE удалена;
+      данные пользователя не трогались.
 - Долги/копилки/счета: архивирование и возврат счетов/категорий, защита
   последнего non-goal счёта, конвертация баланса/цели при смене валюты,
   конверты категорий (0 = нет).
@@ -212,32 +302,58 @@ wrangler.toml, migrations/**; применяет D1-миграции и депл
   `settings.base`, игнорируя выбранный чип валюты. Не трогали.
 - Удаление события долга сносит долг целиком и историю погашений (Undo
   возвращает); отдельного подтверждения нет.
+- Cron-пуши: реальная доставка нового `sendMessage` с кнопками
+  `✅ / ⏰ Позже / ❌` в Telegram не наблюдалась в ручном прогоне 21–22.12
+  (21.12 строка уже была отправлена старым воркером в 12:00:56 Минска,
+  дедуп вернул `already_sent_today`; 22.12 у пользователя нет платежей,
+  `no_events`). Проверено локальным харнессом (payload/клавиатура/дедуп/
+  ошибки) и прод-отчётом; нужно подтвердить на ближайшем реальном платеже.
+- Локальная разработка воркера: после `0005` нужен
+  `npx wrangler d1 migrations apply buckru --local` (иначе cron упадёт на
+  `no such column: failed_at`); прод-миграции применяет Deploy Worker.
+- Краевой случай `push_time` 23:45–23:59: тик `*/15` до полуночи может не
+  попасть в окно того же дня; UI сейчас не ограничивает время. Отдельно не
+  менялось (кандидат на ограничение/утренний catch-up).
+- Терминальные строки `push_queue` и старые `sent_at`-строки не чистятся
+  автоматически (1–2 строки/день/пользователь); при необходимости добавить
+  purge старше 30 дней в утренний cron.
 - Бэкенд/синк: боевой цикл Telegram-бота (initData HMAC, D1/KV, webhook
   callback_query, cron-пуши, NBRB) требует доступов Cloudflare/бота и
   проверки деплоя; офлайн IndexedDB-кэш и очередь мутаций не реализованы.
 - В рабочей среде нет системных Node/Git; портативные лежат в
   `%LOCALAPPDATA%\opencode-tools\` (node-v22.24.0-win-x64, git\cmd, gh\bin) —
   добавлять их в `$env:PATH` в каждом shell-вызове; npm запускать как `npm.cmd`.
+- Cloudflare MCP в OpenCode настроен (`~/.config/opencode/opencode.jsonc`,
+  `mcp.servers.cloudflare`, URL `https://mcp.cloudflare.com/mcp`, OAuth);
+  Skills установлены глобально. Опциональный `cf` CLI не устанавливался.
 
 ## Next
-1. Ручные действия по безопасности в Cloudflare/GitHub: проверить, что
+1. После деплоя воркера — прод-смоук: `/api/health` (`ok:true`, `today` по
+   Минску), `/api/snapshot` без initData → 401, с Telegram initData → 200,
+   `/api/telegram/webhook` с секретом → 200, POST `/api/debug-cron` без
+   секрета/initData → 401/404 (роут удалён), `/api/health` не сломан;
+   проверить, что в Cloudflare не осталось старого cron-расписания дублей.
+2. Проверить cron-пуш на ближайшем реальном платеже: в окно `>= push_time`
+   по Минску должно прийти сообщение с кнопками `✅ <платёж> / ⏰ Позже / ❌`;
+   повторный тик в тот же день — `skipped_reason=already_sent_today` без
+   дубля; при ошибке Telegram — `sent_at=null`, `telegram_error_code` в
+   логах `[buckru cron]`/`[buckru telegram]`, ретрай по backoff; `Позже` —
+   snooze +3ч, `Не оплачено` — 18:00/06:00 Минска; `Оплатил` — `paid`.
+3. Ручные действия по безопасности в Cloudflare/GitHub: проверить, что
    `BOT_TOKEN`/`WEBHOOK_SECRET` не светились (gitleaks чист); при желании
    ротировать через BotFather; включить Cloudflare WAF Rate Limiting rules
    или `RATE_LIMITER` binding (wrangler v4+/dashboard) на `/api/snapshot`,
    `/api/telegram/webhook`, `/api/*`; проверить CORS origin в проде.
-2. Деплой: push в main запускает Deploy Worker (миграций нет — безопасно) и
-   Build & Deploy фронта. После деплоя проверить `/api/health`, `/api/snapshot`
-   (401 без initData, 200 с Telegram), debug-роуты → 404, webhook с секретом.
-3. Задача про глобальные PK/составные FK (см. выше) — только с ручной
+4. Задача про глобальные PK/составные FK (см. выше) — только с ручной
    миграцией и предварительным объяснением изменений таблиц.
-4. Офлайн-режим по SPEC: IndexedDB-кэш + очередь мутаций с temp-id.
-5. UI-прогон в Telegram/браузере после последних правок: свайп-удаление в
+5. Офлайн-режим по SPEC: IndexedDB-кэш + очередь мутаций с temp-id.
+6. UI-прогон в Telegram/браузере после последних правок: свайп-удаление в
    «Платежи → Список», Undo, удаление серии из `PaySheet`, секретная
    диагностика (6 тапов по `v1.2` в «Ещё → О приложении») и кнопка
    «Проверить вибрацию» на реальном телефоне (iOS/Android) внутри Telegram;
    если вибрации нет — смотреть консоль `[buckru haptic]` и отчёт диагностики
    (версия WebApp, `HapticFeedback`, `navigator.vibrate`).
-6. Финмодель фаза 2 (сглаживание/сезонность/стресс-сценарии).
+7. Финмодель фаза 2 (сглаживание/сезонность/стресс-сценарии).
 
 ## Конвенции
 Файлы возвращать целиком, не фрагментами. Даты YYYY-MM-DD, таймзона Europe/Minsk.

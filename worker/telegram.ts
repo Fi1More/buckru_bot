@@ -1,5 +1,5 @@
 import type { Env, Snap, TgUpdate } from './types';
-import { addDays, minskIso, minskParts, money } from './types';
+import { addDays, minskIso, minskParts, money, todayMinsk } from './types';
 import { readSnap, markEvent, ensureUser } from './app';
 
 export interface TgResponse {
@@ -54,14 +54,16 @@ export async function clearPushBlocked(env: Env, uid: number): Promise<void> {
 }
 
 // /start подтверждает, что чат снова доступен: снимаем терминальный статус
-// с неотправленных пушей, чтобы сегодняшнее напоминание могло дойти.
+// с сегодняшних неотправленных пушей, чтобы напоминание за сегодня могло дойти
+// (вчерашние/старые строки не воскрешаем).
 export async function resetFailedPushes(env: Env, uid: number): Promise<void> {
   try {
+    const dayStart = minskIso(todayMinsk(), '00:00');
     await env.DB.prepare(
       `UPDATE push_queue SET failed_at=NULL, claimed_at=NULL, next_attempt_at=NULL,
          attempts=0, last_error_code=NULL, last_error=NULL
-       WHERE user_id=?1 AND sent_at IS NULL AND failed_at IS NOT NULL`
-    ).bind(uid).run();
+       WHERE user_id=?1 AND sent_at IS NULL AND failed_at IS NOT NULL AND send_after >= ?2`
+    ).bind(uid, dayStart).run();
   } catch {
     /* не роняем /start */
   }
