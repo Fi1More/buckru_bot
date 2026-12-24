@@ -19,8 +19,8 @@ try {
   // Синк после рендера и после ready() из tg-viewport:
   // initData уже заполнена, стор инициализирован, listeners на месте.
   const persistable = (s: any) => {
-    const { settings, accounts, cats, sch, events, debts, rates, rateUp, hist, queue, ui } = s;
-    return { settings, accounts, cats, sch, events, debts, rates, rateUp, hist, queue, ui };
+    const { settings, accounts, cats, sch, events, credits, rates, rateUp, hist, queue, ui } = s;
+    return { settings, accounts, cats, sch, events, credits, rates, rateUp, hist, queue, ui };
   };
   const setToast = (m: string) => { /* минимальный тост через стор */ };
   initSync({

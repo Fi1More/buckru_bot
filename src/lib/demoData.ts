@@ -1,6 +1,7 @@
-import type { State } from '../types';
+import type { State, Credit } from '../types';
 import { TODAY, NOWY, NOWM, pad, addD, ensure } from './finance';
 import { mulberry } from './money';
+import { makeSchedule, ensureCreditEvents } from './credit';
 
 const PAL = ['#7C3AED','#C026D3','#3B82F6','#06B6D4','#16A34A','#F59E0B','#EC4899','#EF4444'];
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -36,10 +37,13 @@ export function seed(): State {
     { id: 's10', kind: 'inc' as const, name: 'Аванс', cat: 'c20', acc: 'a1', amt: 110000, cur: 'BYN' as const, rr: { t: 'm' as const, d: 10 }, paused: false },
     { id: 's11', kind: 'inc' as const, name: 'Фриланс-проект', cat: 'c21', acc: 'a3', amt: 40000, cur: 'USD' as const, rr: { t: 'o' as const, d: addD(TODAY, 12) }, paused: false }
   ];
-  const debts = [
-    { id: 'd1', dir: 'owe' as const, person: 'Друг Вован', amt: 20000, rem: 20000, cur: 'USD' as const, due: addD(TODAY, 6), note: 'на дроне', hist: [] },
-    { id: 'd2', dir: 'owed' as const, person: 'Коллега Саня', amt: 30000, rem: 30000, cur: 'BYN' as const, due: addD(TODAY, 15), note: '', hist: [] }
-  ];
+  const creditFirst = addD(TODAY, 5);
+  const creditSchedule = makeSchedule('annuity', 600000, 18, 24, creditFirst);
+  const credits: Credit[] = creditSchedule ? [{
+    id: 'cr1', bank: 'Приорбанк', name: 'Автокредит', cur: 'BYN', acc: 'a1', cat: 'c4',
+    body: 600000, ratePct: 18, rateKind: 'contract', kind: 'annuity', firstDate: creditFirst, term: 24,
+    payments: creditSchedule.payments, note: 'демо: аннуитет 6000 BYN под 18% на 24 мес',
+  }] : [];
   const hist = [];
   for (let i = 5; i >= 1; i--) {
     const d = new Date(NOWY, NOWM - i, 1); const r = mulberry(i * 77)();
@@ -47,16 +51,15 @@ export function seed(): State {
   }
   const S: State = {
     settings: { base: 'BYN', push: '09:00', early: true, view: 'cal', buffer: 30000, privacy: false, sound: true, spread: 20 },
-    accounts, cats, sch, events: [], debts, rates: { BYN: 1, USD: 3.28, RUB: 0.0365 }, rateUp: TODAY,
+    accounts, cats, sch, events: [], credits, rates: { BYN: 1, USD: 3.28, RUB: 0.0365 }, rateUp: TODAY,
     hist, queue: 0, ui: { filter: 'all', q: '', sort: 'date' }, tab: 'home', sheets: [], toasts: []
   };
   S.events.push(
     { id: uid(), sch: null, kind: 'exp', name: 'Ремонт Йети', cat: 'c4', acc: 'a1', amt: 48000, cur: 'BYN', date: addD(TODAY, 4), status: 'pending', note: 'подвеска стучит' },
-    { id: uid(), sch: null, kind: 'exp', name: 'Подарок маме', cat: 'c15', acc: 'a1', amt: 8000, cur: 'BYN', date: addD(TODAY, 9), status: 'pending', note: '' },
-    { id: uid(), sch: null, kind: 'debt', debt: 'd1', name: 'Долг: Друг Вован', cat: 'c19', acc: 'a3', amt: 20000, cur: 'USD', date: addD(TODAY, 6), status: 'pending', note: '' },
-    { id: uid(), sch: null, kind: 'debtin', debt: 'd2', name: 'Вернут: Коллега Саня', cat: 'c26', acc: 'a1', amt: 30000, cur: 'BYN', date: addD(TODAY, 15), status: 'pending', note: '' }
+    { id: uid(), sch: null, kind: 'exp', name: 'Подарок маме', cat: 'c15', acc: 'a1', amt: 8000, cur: 'BYN', date: addD(TODAY, 9), status: 'pending', note: '' }
   );
   ensure(S, addD(TODAY, -200), addD(TODAY, 150));
+  ensureCreditEvents(S, TODAY, addD(TODAY, 150));
   // Мобильный (12-е): оставляем неоплаченным только последнее прошедшее вхождение (одна просрочка), остальные — оплачены.
   const mobPast = S.events.filter(e => e.sch === 's4' && e.date < TODAY).sort((a, b) => (a.date < b.date ? 1 : -1));
   mobPast.slice(1).forEach(e => { e.status = 'paid'; e.paidAt = e.date; });

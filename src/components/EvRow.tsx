@@ -50,7 +50,7 @@ function RowContent({ S, e, withBtn, seriesLabel }: { S: State; e: EventItem; wi
       <div className="catic" style={{ background: c.color + '1A' }}>{c.icon}</div>
       <div>
         <div className="nm">{e.name}</div>
-        <div className="sb">{acc(S, e.acc)?.name || ''} · <StatusPill e={e} /></div>
+        <div className="sb">{acc(S, e.acc)?.name || ''} · <StatusPill e={e} />{e.credit && <span className="pill pur" style={{ marginLeft: 4 }}>кредит</span>}</div>
         {seriesLabel && <div className="replab">{seriesLabel}</div>}
       </div>
       <div className="amt" style={{ color: out || trf ? '#1B1430' : '#16A34A' }}>{amt}</div>

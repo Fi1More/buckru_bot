@@ -67,8 +67,8 @@ export default function Analytics() {
           <div className="metric"><div className="l">P(ниже нуля)</div><div className="v" style={{ color: pr.zero > 10 ? '#EF4444' : '#16A34A' }}>{pr.zero}%</div><div className="s">разброс расходов ±{S.settings.spread}%</div></div>
         </div>
       </div>
-      <div className="sect fu">Net worth · активы − долги</div>
-      <div className="card fu"><div className="black" style={{ fontSize: 22, color: '#16A34A' }}>{money(cv(st.worth), cur, S.settings.privacy)}</div><SparkChart vals={worths} /><div className="xs mut">включая копилки и долги к возврату</div></div>
+      <div className="sect fu">Net worth · активы − кредиты</div>
+      <div className="card fu"><div className="black" style={{ fontSize: 22, color: '#16A34A' }}>{money(cv(st.worth), cur, S.settings.privacy)}</div><SparkChart vals={worths} /><div className="xs mut">включая копилки и остаток основного долга по кредитам</div></div>
     </div>
   );
 }

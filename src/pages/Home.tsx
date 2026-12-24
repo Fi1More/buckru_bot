@@ -1,6 +1,7 @@
 import React from 'react';
 import { useStore, pushSheet, setTab, loadDemo } from '../store';
-import { monthStats, project, liquid, goalsSum, owedSum, oweSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS } from '../lib/finance';
+import { monthStats, project, liquid, goalsSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS, creditsBodyByn, creditsRemainingByn } from '../lib/finance';
+import { creditRemainingTotal } from '../lib/credit';
 import { money, short } from '../lib/money';
 import Mascot from '../components/Mascot';
 import { ForecastChart } from '../components/ForecastChart';
@@ -60,13 +61,14 @@ function HomeNoPlan({ S }: { S: ReturnType<typeof useStore> }) {
 export default function Home() {
   const S = useStore();
   if (!S.accounts.some(a => !a.arch && a.type !== 'goal')) return <StartHome S={S} />;
-  if (!S.events.length && !S.sch.length) return <HomeNoPlan S={S} />;
+  if (!S.events.length && !S.sch.length && !S.credits.length) return <HomeNoPlan S={S} />;
   const st = monthStats(S), pr = project(S, 45);
   const buf = S.settings.buffer, base = S.settings.base;
   const gapNow = pr.minVal < 0 || pr.minVal < buf;
   const mood = pr.minVal < 0 ? 'broke' : (buf > 0 && pr.minVal < buf) ? 'worried' : 'happy';
-  const upcoming = S.events.filter(e => e.status === 'pending' && e.date >= TODAY && ['pay','exp','debt'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 5);
+  const upcoming = S.events.filter(e => e.status === 'pending' && e.date >= TODAY && ['pay','exp'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 5);
   const goals = S.accounts.filter(a => a.type === 'goal' && !a.arch);
+  const hasCreditSchedule = S.credits.some(c => creditRemainingTotal(c) !== null);
   return (
     <div>
       <h1 className="pg fu">{MON[NOWM][0].toUpperCase() + MON[NOWM].slice(1)} {NOWY}<small>доживу до зарплаты — научно</small></h1>
@@ -93,10 +95,10 @@ export default function Home() {
       <div className="card fu" style={{ '--i': 7 } as React.CSSProperties}>
         {upcoming.length ? upcoming.map(e => <EvRow key={e.id} S={S} e={e} withBtn onOpen={id => pushSheet('pay', { id })} />) : <div className="empty"><i>🎉</i>Всё оплачено. Подозрительно спокойно.</div>}
       </div>
-      <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Долги<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('debts')}>подробнее →</button></div>
+      <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Кредиты<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('credits')}>подробнее →</button></div>
       <div className="grid2 fu" style={{ '--i': 9 } as React.CSSProperties}>
-        <div className="card"><div className="sm mut b">Мне должны</div><div className="black" style={{ fontSize: 18, color: '#16A34A' }}>{short(toBase(S, owedSum(S)), base, S.settings.privacy)}</div></div>
-        <div className="card"><div className="sm mut b">Я должен</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{short(toBase(S, oweSum(S)), base, S.settings.privacy)}</div></div>
+        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: 18, color: '#7C3AED' }}>{S.credits.length ? short(toBase(S, creditsBodyByn(S)), base, S.settings.privacy) : '—'}</div></div>
+        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{hasCreditSchedule ? short(toBase(S, creditsRemainingByn(S)), base, S.settings.privacy) : '—'}</div></div>
       </div>
       <div className="sect fu" style={{ '--i': 10 } as React.CSSProperties}>Копилки<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('goals')}>все →</button></div>
       <div className="fu" style={{ '--i': 11 } as React.CSSProperties}>

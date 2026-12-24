@@ -480,10 +480,13 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
   );
 
   // 2. Удаляем ДОЧЕРНИЕ записи перед родительскими, иначе FOREIGN KEY constraint.
-  //    events → schedules → debts → accounts → categories
+  //    events → schedules → debts → accounts → categories.
+  //    Таблицу debts не чистим, если новый snapshot её не содержит (легаси-клиент шлёт debts сам).
   st.push(env.DB.prepare('DELETE FROM events WHERE user_id = ?1').bind(uid));
   st.push(env.DB.prepare('DELETE FROM schedules WHERE user_id = ?1').bind(uid));
-  st.push(env.DB.prepare('DELETE FROM debts WHERE user_id = ?1').bind(uid));
+  if (Array.isArray(snap.debts)) {
+    st.push(env.DB.prepare('DELETE FROM debts WHERE user_id = ?1').bind(uid));
+  }
   st.push(env.DB.prepare('DELETE FROM accounts WHERE user_id = ?1').bind(uid));
   st.push(env.DB.prepare('DELETE FROM categories WHERE user_id = ?1').bind(uid));
 
@@ -526,8 +529,8 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
     );
   }
 
-  // Долги (на них не ссылаются FK, порядок не критичен).
-  for (const d of snap.debts || []) {
+  // Долги (легаси): пишем только если старый клиент прислал массив debts.
+  if (Array.isArray(snap.debts)) for (const d of snap.debts) {
     st.push(
       env.DB.prepare(
         `INSERT INTO debts (id, user_id, direction, person, amount, remaining, currency, due_date, note)
@@ -641,6 +644,13 @@ export async function writeSnap(env: Env, uid: number, snap: Snap): Promise<stri
 
 /* ---------- баланс в снапшоте (зеркало finance.effect) ---------- */
 
+// Должно совпадать с creditEventName в src/lib/credit.ts (имя события ≤ 200).
+function creditEventName(c: Snap): string {
+  const extra = c.name ? ` «${c.name}»` : '';
+  const full = `Кредит · ${c.bank}${extra}`;
+  return full.length > 200 ? full.slice(0, 200) : full;
+}
+
 export function applyEvent(snap: Snap, e: Snap, dir: number) {
   const rates: Record<string, number> = { BYN: 1, ...(snap.rates || {}) };
   const conv = (amt: number, f: string, t: string) =>
@@ -683,6 +693,17 @@ export async function markEvent(
     e.status = 'paid';
     e.paidAt = todayMinsk();
 
+    // Платёж по кредиту уменьшает остаток тела только на долю тела в платеже.
+    if (e.credit && Number.isInteger(e.ci)) {
+      const c = (snap.credits || []).find((x: Snap) => x.id === e.credit);
+      const p = c && Array.isArray(c.payments) ? c.payments[e.ci] : null;
+      if (c && p && !p.paid) {
+        p.paid = true;
+        const bodyPart = Math.max(0, Number(p.body) || 0);
+        c.body = Math.max(0, (Number(c.body) || 0) - Math.min(bodyPart, Number(c.body) || 0));
+      }
+    }
+
     if (e.debt) {
       const d = (snap.debts || []).find((x: Snap) => x.id === e.debt);
       if (d) {
@@ -697,7 +718,8 @@ export async function markEvent(
       }
     }
   } else if (status === 'skipped') {
-    e.status = 'skipped';
+    // Платежи по кредиту не пропускаем: они меняются только оплатой или правкой графика.
+    if (!e.credit) e.status = 'skipped';
   }
 
   await writeSnap(env, uid, snap);
@@ -785,7 +807,149 @@ export async function handleFetch(req: Request, env: Env, ctx: Ctx): Promise<Res
         if (!body || typeof body !== 'object' || Array.isArray(body) || !('snapshot' in body)) {
           return reply({ error: 'bad body' }, 400);
         }
-        const checked = validateSnapshot((body as Record<string, unknown>).snapshot);
+        let snapshotInput = (body as Record<string, unknown>).snapshot;
+        // Старый закэшированный клиент не знает поле credits и шлёт PUT без него.
+        // Переносим кредиты из последнего снапшота, только если их счёт/категория
+        // ещё есть во входящем снапшоте (иначе «Сброс» старого клиента не сохранится).
+        // Заодно сверяем статусы связанных событий: старый клиент мог оплатить или
+        // пропустить кредитный платёж, не обновив credit.body/payments[ci].
+        if (
+          snapshotInput && typeof snapshotInput === 'object' && !Array.isArray(snapshotInput)
+          && !('credits' in (snapshotInput as Record<string, unknown>))
+        ) {
+          const snapObj = snapshotInput as Record<string, unknown>;
+          const cur = await readSnap(env, uid);
+          const oldCredits = cur && (cur.snap as Record<string, unknown>).credits;
+          if (Array.isArray(oldCredits)) {
+            const accountIds = new Set<string>();
+            if (Array.isArray(snapObj.accounts)) {
+              for (const a of snapObj.accounts) {
+                if (a && typeof a === 'object' && typeof (a as Record<string, unknown>).id === 'string') {
+                  accountIds.add((a as Record<string, unknown>).id as string);
+                }
+              }
+            }
+            const categoryIds = new Set<string>();
+            if (Array.isArray(snapObj.cats)) {
+              for (const c of snapObj.cats) {
+                if (c && typeof c === 'object' && typeof (c as Record<string, unknown>).id === 'string') {
+                  categoryIds.add((c as Record<string, unknown>).id as string);
+                }
+              }
+            }
+            const injected: Record<string, unknown>[] = [];
+            for (const raw of oldCredits) {
+              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+              const c = raw as Record<string, unknown>;
+              if (typeof c.acc !== 'string' || !accountIds.has(c.acc)) continue;
+              if (typeof c.cat !== 'string' || !categoryIds.has(c.cat)) continue;
+              const copy: Record<string, unknown> = { ...c };
+              if (Array.isArray(c.payments)) {
+                copy.payments = c.payments.map(p =>
+                  p && typeof p === 'object' && !Array.isArray(p)
+                    ? { ...(p as Record<string, unknown>) }
+                    : p
+                );
+              }
+              injected.push(copy);
+            }
+            if (Array.isArray(snapObj.events)) {
+              for (const raw of snapObj.events) {
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+                const e = raw as Record<string, unknown>;
+                if (typeof e.credit !== 'string') continue;
+                const credit = injected.find(c => c.id === e.credit);
+                if (!credit) { delete e.credit; delete e.ci; continue; }
+                const payments = Array.isArray(credit.payments) ? (credit.payments as Record<string, unknown>[]) : [];
+                if (!Number.isInteger(e.ci) || (e.ci as number) < 0 || (e.ci as number) >= payments.length) {
+                  delete e.credit; delete e.ci; continue;
+                }
+                const pay = payments[e.ci as number];
+                if (!pay || typeof pay !== 'object') { delete e.credit; delete e.ci; continue; }
+                // Старый клиент мог править сумму/дату/название кредитного события —
+                // источник истины график кредита, как в ensureCreditEvents.
+                e.sch = null;
+                e.kind = 'pay';
+                e.amt = pay.amt;
+                e.date = pay.date;
+                e.cur = credit.cur;
+                e.name = creditEventName(credit);
+                e.cat = credit.cat;
+                e.acc = credit.acc;
+                if (pay.paid === true) {
+                  // Кредит из D1 уже учитывает оплату этого платежа: старый кэш мог
+                  // прислать событие pending/skipped и баланс без списания — досчитываем один раз.
+                  if (e.status !== 'paid') {
+                    e.status = 'paid';
+                    e.paidAt = todayMinsk();
+                    applyEvent(snapObj as Snap, e as Snap, 1);
+                  }
+                } else if (e.status === 'paid') {
+                  pay.paid = true;
+                  const prevBody = typeof credit.body === 'number' ? credit.body : 0;
+                  const pBody = typeof pay.body === 'number' ? pay.body : 0;
+                  credit.body = Math.max(0, prevBody - Math.min(pBody, prevBody));
+                } else if (e.status === 'skipped') {
+                  e.status = 'pending';
+                  e.paidAt = null;
+                }
+              }
+            }
+            // Старый кэш мог быть снят до появления кредита/платежа: в присланных
+            // событиях нет ссылки credit/ci, но в D1 платёж уже оплачен. Восстанавливаем
+            // событие и однократно списываем сумму с присланного баланса.
+            if (Array.isArray(snapObj.events)) {
+              const linked = new Set<string>();
+              const usedEventIds = new Set<string>();
+              for (const raw of snapObj.events) {
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+                const e = raw as Record<string, unknown>;
+                if (typeof e.id === 'string') usedEventIds.add(e.id);
+                if (typeof e.credit === 'string' && Number.isInteger(e.ci)) {
+                  linked.add(`${e.credit}|${e.ci}`);
+                }
+              }
+              const nextEventId = (): string => {
+                let eid = 'cp' + Math.random().toString(36).slice(2, 10);
+                while (usedEventIds.has(eid)) eid = 'cp' + Math.random().toString(36).slice(2, 10);
+                usedEventIds.add(eid);
+                return eid;
+              };
+              for (const credit of injected) {
+                if (typeof credit.id !== 'string' || !Array.isArray(credit.payments)) continue;
+                for (let i = 0; i < credit.payments.length; i++) {
+                  const rawPay = credit.payments[i];
+                  if (!rawPay || typeof rawPay !== 'object' || Array.isArray(rawPay)) continue;
+                  const pay = rawPay as Record<string, unknown>;
+                  if (pay.paid !== true) continue;
+                  const key = `${credit.id}|${i}`;
+                  if (linked.has(key)) continue;
+                  const ev: Record<string, unknown> = {
+                    id: nextEventId(),
+                    sch: null,
+                    kind: 'pay',
+                    name: creditEventName(credit),
+                    cat: credit.cat,
+                    acc: credit.acc,
+                    amt: pay.amt,
+                    cur: credit.cur,
+                    date: pay.date,
+                    status: 'paid',
+                    paidAt: todayMinsk(),
+                    note: typeof credit.note === 'string' ? credit.note : '',
+                    credit: credit.id,
+                    ci: i,
+                  };
+                  (snapObj.events as Record<string, unknown>[]).push(ev);
+                  linked.add(key);
+                  applyEvent(snapObj as Snap, ev as Snap, 1);
+                }
+              }
+            }
+            snapshotInput = { ...snapObj, credits: injected };
+          }
+        }
+        const checked = validateSnapshot(snapshotInput);
         if (!checked.ok) return reply({ error: 'invalid snapshot', field: checked.error }, 400);
         const updated_at = await writeSnap(env, uid, checked.value);
         return reply({ ok: true, updated_at });

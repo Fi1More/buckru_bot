@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import type { State, Draft, EventItem, Currency, AccountType } from './types';
+import type { State, Draft, EventItem, Currency, AccountType, Credit, CreditInput, CreditPayment } from './types';
 import { seed } from './lib/demoData';
 import { TODAY, addD, ensure, regenFuture, effect, conv, acc } from './lib/finance';
+import { ensureCreditEvents, migrateLegacyEvents, makeSchedule, isValidIsoDate } from './lib/credit';
 import { playCoin, haptic } from './lib/feedback';
 import { initSync, markDirty } from './lib/api'; // СИНК
 
@@ -14,13 +15,13 @@ let lastUndo: string | null = null;
 let toastId = 1;
 
 function persistable(S: State) {
-  const { settings, accounts, cats, sch, events, debts, rates, rateUp, hist, queue, ui } = S;
-  return { settings, accounts, cats, sch, events, debts, rates, rateUp, hist, queue, ui };
+  const { settings, accounts, cats, sch, events, credits, rates, rateUp, hist, queue, ui } = S;
+  return { settings, accounts, cats, sch, events, credits, rates, rateUp, hist, queue, ui };
 }
 // Undo восстанавливает только доменные данные; настройки/UI, изменённые после действия, не откатываются.
 function domainSnap(S: State): string {
-  const { accounts, cats, sch, events, debts, rates, rateUp, hist, queue } = S;
-  return JSON.stringify({ accounts, cats, sch, events, debts, rates, rateUp, hist, queue });
+  const { accounts, cats, sch, events, credits, rates, rateUp, hist, queue } = S;
+  return JSON.stringify({ accounts, cats, sch, events, credits, rates, rateUp, hist, queue });
 }
 
 function fresh(): State {
@@ -28,7 +29,7 @@ function fresh(): State {
   s.accounts = [];
   s.sch = [];
   s.events = [];
-  s.debts = [];
+  s.credits = [];
   s.hist = [];
   s.queue = 0;
   s.settings.buffer = 0;
@@ -49,16 +50,17 @@ function load(): State | null {
     const b = fresh();
     const arr = <T,>(v: unknown, d: T[]): T[] => Array.isArray(v) ? v as T[] : d;
     const obj = <T extends object>(v: unknown, d: T): T => (v && typeof v === 'object' ? { ...d, ...(v as Partial<T>) } : d);
+    const events = migrateLegacyEvents(arr(p.events, b.events)).events;
     return {
-      ...b, ...p,
       settings: obj(p.settings, b.settings),
       ui: obj(p.ui, b.ui),
       rates: obj(p.rates, b.rates),
       accounts: arr(p.accounts, b.accounts),
       cats: arr(p.cats, b.cats),
       sch: arr(p.sch, b.sch),
-      events: arr(p.events, b.events),
-      debts: arr(p.debts, b.debts),
+      events,
+      credits: arr(p.credits, b.credits),
+      rateUp: typeof p.rateUp === 'string' ? p.rateUp : b.rateUp,
       hist: arr(p.hist, b.hist),
       queue: typeof p.queue === 'number' ? p.queue : 0,
       tab: 'home', sheets: [], toasts: [],
@@ -68,6 +70,7 @@ function load(): State | null {
 
 let state: State = load() || fresh();
 ensure(state, addD(TODAY, -40), addD(TODAY, 150));
+ensureCreditEvents(state, TODAY, addD(TODAY, 150));
 if (typeof window !== 'undefined') { try { persist(); } catch {} }
 
 function persist() { try { localStorage.setItem(LS, JSON.stringify(persistable(state))); } catch {} }
@@ -81,9 +84,14 @@ export function get(): State { return state; }
 export function update(fn: (s: State) => void, undoable = false, sync = true) {
   if (undoable) lastUndo = domainSnap(state);
   fn(state);
+  // UI-only обновления (поиск, шторки, тосты) не проходят полный пересчёт
+  // кредитных событий; доменные мутации (sync=true) — проходят и уходят на сервер.
+  if (sync) {
+    ensureCreditEvents(state, TODAY, addD(TODAY, 150));
+    markDirty(); // СИНК: изменения домена уезжают на сервер (дебаунс внутри)
+  }
   state = { ...state };
   persist(); notify();
-  if (sync) markDirty(); // СИНК: изменения домена уезжают на сервер (дебаунс внутри)
 }
 
 export function toast(msg: string, undoable = false) {
@@ -137,7 +145,15 @@ export function pay(id: string) {
   update(s => {
     const ev = s.events.find(x => x.id === id)!;
     effect(s, ev, 1); ev.status = 'paid'; ev.paidAt = TODAY;
-    if (ev.debt) { const d = s.debts.find(x => x.id === ev.debt); if (d) { d.rem = Math.max(0, d.rem - ev.amt); d.hist.push({ date: TODAY, amt: ev.amt }); } }
+    // Платёж по кредиту уменьшает остаток основного долга только на свою долю тела.
+    if (ev.credit && Number.isInteger(ev.ci)) {
+      const c = s.credits.find(x => x.id === ev.credit);
+      const p = c?.payments[ev.ci as number];
+      if (c && p && !p.paid) {
+        p.paid = true;
+        c.body = Math.max(0, c.body - Math.min(p.body, c.body));
+      }
+    }
     if (!navigator.onLine) s.queue++;
   }, true);
   if (state.settings.sound) playCoin();
@@ -146,6 +162,8 @@ export function pay(id: string) {
 }
 
 export function skip(id: string) {
+  const cur = state.events.find(x => x.id === id);
+  if (cur?.credit) { toast('Платёж кредита можно только оплатить или изменить график'); return; }
   update(s => { const e = s.events.find(x => x.id === id); if (e) e.status = 'skipped'; }, true);
   haptic('light');
   closeAll(); toast('Пропущено в этом месяце', true);
@@ -160,36 +178,10 @@ export function pause(sid: string) {
 }
 
 export function delEvent(id: string) {
+  const cur = state.events.find(x => x.id === id);
+  if (cur?.credit) { toast('Платёж кредита меняется в разделе «Кредиты»'); return; }
   update(s => {
-    const e = s.events.find(x => x.id === id); if (!e) return;
-    // Удаление события-долга убирает сам долг и все связанные события. Балансы не откатываем.
-    if (e.debt && (e.kind === 'debt' || e.kind === 'debtin')) {
-      const debtId = e.debt;
-      s.events = s.events.filter(x => x.debt !== debtId);
-      s.debts = s.debts.filter(d => d.id !== debtId);
-      return;
-    }
-    // Удаление записи о погашении возвращает остаток долга (балансы не откатываем).
-    if (e.kind === 'repay' && e.debt) {
-      const debt = s.debts.find(d => d.id === e.debt);
-      if (debt) {
-        const back = e.cur === debt.cur ? e.amt : Math.round(conv(s, e.amt, e.cur, debt.cur));
-        debt.rem = Math.min(debt.amt, debt.rem + back);
-        for (let i = debt.hist.length - 1; i >= 0; i--) {
-          const h = debt.hist[i];
-          if (h.date === e.date && Math.abs(h.amt - back) <= 1) { debt.hist.splice(i, 1); break; }
-        }
-        const due = s.events.find(x => x.debt === debt.id && x.kind !== 'repay' && x.status === 'pending' && x.id !== e.id);
-        if (due) due.amt = debt.rem;
-        else {
-          const accs = s.accounts.filter(a => !a.arch && a.type !== 'goal');
-          const a = s.accounts.find(x => x.id === e.acc) || accs.find(x => x.cur === debt.cur) || accs[0];
-          if (a) s.events.push({ id: Math.random().toString(36).slice(2, 10), sch: null, kind: debt.dir === 'owe' ? 'debt' : 'debtin', debt: debt.id, name: (debt.dir === 'owe' ? 'Долг: ' : 'Вернут: ') + debt.person, cat: debt.dir === 'owe' ? 'c19' : 'c26', acc: a.id, amt: debt.rem, cur: debt.cur, date: debt.due, status: 'pending', note: debt.note || '' });
-        }
-      }
-      s.events = s.events.filter(x => x.id !== id);
-      return;
-    }
+    const e = s.events.find(x => x.id === id); if (!e || e.credit) return;
     const sid = e.sch;
     s.events = s.events.filter(x => x.id !== id);
     if (sid) {
@@ -251,7 +243,7 @@ export function saveDraft(d: Draft, scope: 'this' | 'future' | null) {
     }
     if (d.type === 'trf' && (!d.to || d.to === accId || !s.accounts.some(a => a.id === d.to && !a.arch))) { reason = 'Выбери другой счёт для перевода'; return; }
     const catId = d.cat || defaultCat(s, d.type);
-    const name = d.name || (d.type === 'trf' ? 'Перевод' : d.type === 'debt' ? 'Долг: ' + (d.person || 'Кто-то') : (s.cats.find(c => c.id === catId)?.name || 'Операция'));
+    const name = d.name || (d.type === 'trf' ? 'Перевод' : (s.cats.find(c => c.id === catId)?.name || 'Операция'));
     if (['exp', 'income', 'pay', 'inc'].includes(d.type)) { s.ui.lastAcc = accId; s.ui.lastCat = catId; }
     if (d.editing) {
       const ev = s.events.find(x => x.id === d.editing); if (!ev) return;
@@ -279,10 +271,6 @@ export function saveDraft(d: Draft, scope: 'this' | 'future' | null) {
       }
       Object.assign(ev, { name, amt: d.amt, cur: d.cur, cat: catId, acc: accId, date: d.date, note: d.note });
       if (ev.kind === 'trf') ev.to = d.to || undefined;
-      if (ev.debt && ev.status === 'pending') {
-        const debt = s.debts.find(x => x.id === ev.debt);
-        if (debt && !debt.hist.length) { debt.amt = d.amt; debt.rem = d.amt; debt.cur = d.cur; debt.due = d.date; }
-      }
       if (ev.status === 'paid') effect(s, ev, 1);
       ok = true; return;
     }
@@ -302,35 +290,12 @@ export function saveDraft(d: Draft, scope: 'this' | 'future' | null) {
     } else if (d.type === 'trf') {
       const e: EventItem = { id: uid, sch: null, kind: 'trf', name, cat: catId, acc: accId, to: d.to || undefined, amt: d.amt, cur: d.cur, date: d.date, status: d.date <= TODAY ? 'paid' : 'pending', paidAt: d.date <= TODAY ? TODAY : null, note: d.note };
       s.events.push(e); if (e.status === 'paid') effect(s, e, 1);
-    } else if (d.type === 'debt') {
-      const debt = { id: uid, dir: d.dir, person: d.person || 'Кто-то', amt: d.amt, rem: d.amt, cur: d.cur, due: d.date, note: d.note, hist: [] };
-      s.debts.push(debt);
-      s.events.push({ id: uid, sch: null, kind: d.dir === 'owe' ? 'debt' : 'debtin', debt: debt.id, name: (d.dir === 'owe' ? 'Долг: ' : 'Вернут: ') + debt.person, cat: d.dir === 'owe' ? 'c19' : 'c26', acc: accId, amt: d.amt, cur: d.cur, date: d.date, status: 'pending', note: d.note });
     }
     ok = true;
   }, true);
   if (!ok) { toast(reason); return; }
   haptic('success');
   closeAll(); toast('Сохранено', true);
-}
-
-export function debtRepay(id: string, cents: number) {
-  if (!requireAccount()) return;
-  update(s => {
-    const debt = s.debts.find(x => x.id === id); if (!debt) return;
-    const amt = Math.min(cents, debt.rem); if (amt <= 0) return;
-    const accs = s.accounts.filter(a => !a.arch && a.type !== 'goal');
-    const a = accs.find(x => x.cur === debt.cur) || accs[0];
-    if (!a) return;
-    const moved = a.cur === debt.cur ? amt : Math.round(conv(s, amt, debt.cur, a.cur));
-    const e: EventItem = { id: Math.random().toString(36).slice(2, 10), sch: null, kind: 'repay', dir: debt.dir, debt: debt.id, name: (debt.dir === 'owe' ? 'Погашение: ' : 'Возврат: ') + debt.person, cat: debt.dir === 'owed' ? 'c26' : 'c19', acc: a.id, amt: moved, cur: a.cur, date: TODAY, status: 'paid', paidAt: TODAY, note: '' };
-    s.events.push(e); effect(s, e, 1); debt.rem -= amt; debt.hist.push({ date: TODAY, amt });
-    const due = s.events.find(x => x.debt === debt.id && x.kind !== 'repay' && x.status === 'pending' && x.id !== e.id);
-    if (due) { if (debt.rem <= 0) s.events = s.events.filter(x => x.id !== due.id); else due.amt = debt.rem; }
-  }, true);
-  if (get().settings.sound) playCoin();
-  haptic('success');
-  closeAll(); toast('Долг обновлён', true);
 }
 
 export function goalDep(id: string, cents: number) {
@@ -350,6 +315,215 @@ export function goalDep(id: string, cents: number) {
   if (state.settings.sound) playCoin();
   haptic('success');
   closeAll(); toast('Закинуто в копилку', true);
+}
+
+export function saveCredit(input: CreditInput) {
+  const bank = (input.bank || '').trim().slice(0, 200);
+  const name = (input.name || '').trim().slice(0, 200);
+  if (!bank) { toast('Укажи банк'); return; }
+  if (!['BYN', 'USD', 'RUB'].includes(input.cur)) { toast('Неизвестная валюта'); return; }
+  const acc = state.accounts.find(a => a.id === input.acc && !a.arch && a.cur === input.cur && a.type !== 'goal');
+  if (!acc) { toast('Нужен счёт в ' + input.cur + ' — добавь карту или наличные'); return; }
+  const catId = state.cats.some(c => c.id === input.cat && !c.arch && c.kind === 'exp') ? input.cat : defaultCat(state, 'exp');
+  const MAX_AMT = 1_000_000_000_000; // как в worker/validate.ts: 10 млрд BYN в копейках
+  const kindSet = ['annuity', 'diff', 'manual', 'none'];
+  if (!kindSet.includes(input.kind)) { toast('Неизвестный тип графика'); return; }
+  const existingBefore = input.id ? state.credits.find(c => c.id === input.id) || null : null;
+  if (existingBefore && existingBefore.cur !== input.cur && (
+    existingBefore.payments.some(p => p.paid)
+    || state.events.some(e => e.credit === existingBefore.id && e.status === 'paid')
+  )) {
+    toast('Нельзя сменить валюту кредита после оплат'); return;
+  }
+  const existingUnpaidBefore = existingBefore ? existingBefore.payments.filter(p => !p.paid) : [];
+  const paidBefore = existingBefore ? existingBefore.payments.length - existingUnpaidBefore.length : 0;
+  const closedBefore = !!existingBefore && existingBefore.body === 0
+    && existingUnpaidBefore.every(p => p.body === 0);
+  if (closedBefore) {
+    if (!Number.isSafeInteger(input.body) || input.body !== 0) {
+      toast('Кредит уже погашен — остаток основного долга 0'); return;
+    }
+  } else if (!Number.isSafeInteger(input.body) || input.body <= 0 || input.body > MAX_AMT) {
+    toast('Остаток основного долга должен быть больше нуля'); return;
+  }
+  if (input.amount !== undefined && input.amount !== null) {
+    if (!Number.isSafeInteger(input.amount) || input.amount <= 0 || input.amount > MAX_AMT) { toast('Общая сумма долга должна быть больше нуля'); return; }
+    if (input.amount < input.body) { toast('Общая сумма долга не может быть меньше остатка'); return; }
+  }
+
+  const id = input.id || newId();
+  const note = (input.note || '').trim().slice(0, 1000);
+
+  // Полностью погашенный кредит: график и история остаются как есть, меняем только реквизиты.
+  if (closedBefore) {
+    if (input.kind !== existingBefore!.kind) { toast('Кредит погашен — график изменить нельзя'); return; }
+    update(s => {
+      const idx = s.credits.findIndex(c => c.id === id);
+      if (idx < 0) return;
+      const prev = s.credits[idx];
+      // Открытые платежи (например, проценты после погашения тела) пересоздаст
+      // ensureCreditEvents уже с новыми счётом/категорией/названием; оплаченные не трогаем.
+      s.events = s.events.filter(e => !(e.credit === id && e.status !== 'paid'));
+      const next: Credit = {
+        ...prev,
+        bank, name, cur: input.cur, acc: acc.id, cat: catId, note,
+        payments: prev.payments.map(p => ({ ...p })),
+      };
+      if (input.amount !== undefined && input.amount !== null) next.amount = input.amount;
+      else delete next.amount;
+      s.credits[idx] = next;
+    }, true);
+    haptic('success');
+    closeAll(); toast('Кредит обновлён', true);
+    return;
+  }
+
+  const manualRows = input.kind === 'manual' && Array.isArray(input.manual)
+    ? input.manual.map(r => ({ date: r.date, amt: r.amt }))
+    : [];
+  const rate = input.ratePct;
+  const rateOk = typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1000;
+  const rowCmp = (a: { date: string; amt: number }, b: { date: string; amt: number }) =>
+    a.date < b.date ? -1 : a.date > b.date ? 1 : a.amt - b.amt;
+
+  // «Изменить → Сохранить» без правок графика не должен пересобирать платежи:
+  // иначе просроченный платёж или досрочно оплаченный будущий платёж меняют график.
+  let unchanged = false;
+  if (existingBefore && input.kind === existingBefore.kind && input.body === existingBefore.body) {
+    if (input.kind === 'annuity' || input.kind === 'diff') {
+      // Якорь графика — исходная дата первого платежа: от неё считаются 29–31 числа
+      // с клампом к концу короткого месяца, и только с ней совпадают skipDates оплаченных.
+      unchanged = rateOk && rate === existingBefore.ratePct
+        && input.term === existingUnpaidBefore.length
+        && input.firstDate === existingBefore.firstDate;
+    } else if (input.kind === 'manual') {
+      const a = existingUnpaidBefore.map(p => ({ date: p.date, amt: p.amt })).sort(rowCmp);
+      const b = manualRows.slice().sort(rowCmp);
+      unchanged = a.length > 0 && a.length === b.length
+        && a.every((r, i) => r.date === b[i].date && r.amt === b[i].amt);
+    } else if (input.kind === 'none') {
+      unchanged = input.firstDate === existingBefore.firstDate;
+    }
+  }
+
+  let built: ReturnType<typeof makeSchedule> | null = null;
+  let firstDate = input.firstDate;
+  if (!unchanged) {
+    if (input.kind === 'none') {
+      if (!isValidIsoDate(input.firstDate)) { toast('Укажи корректную дату платежа'); return; }
+      built = { payments: [] };
+    } else if (input.kind === 'manual') {
+      if (!manualRows.length) { toast('Добавь хотя бы один платёж в график'); return; }
+      if (paidBefore + manualRows.length > 360) { toast('Слишком много платежей в графике (с учётом оплаченных максимум 360)'); return; }
+      for (let i = 0; i < manualRows.length; i++) {
+        const r = manualRows[i];
+        if (!isValidIsoDate(r.date)) { toast(`Платёж №${i + 1}: проверь дату (1970–2100)`); return; }
+        if (!Number.isSafeInteger(r.amt) || r.amt <= 0) { toast(`Платёж №${i + 1}: сумма должна быть больше нуля`); return; }
+        if (r.date < TODAY) { toast(`Платёж №${i + 1}: дата не может быть в прошлом — перенеси его`); return; }
+      }
+      const total = manualRows.reduce((sum, r) => sum + r.amt, 0);
+      if (!Number.isSafeInteger(total) || total > MAX_AMT) { toast('Слишком большая сумма графика'); return; }
+      if (total < input.body) { toast('Сумма платежей меньше остатка основного долга'); return; }
+      built = makeSchedule('manual', input.body, 0, 0, input.firstDate, manualRows, TODAY);
+      if (!built) { toast('Не удалось посчитать ставку по графику — проверь даты, суммы и остаток'); return; }
+      firstDate = built.payments[0]?.date || input.firstDate;
+    } else {
+      if (!isValidIsoDate(input.firstDate)) { toast('Дата первого платежа должна быть в диапазоне 1970–2100'); return; }
+      const pastAllowed = !!existingBefore && (
+        input.firstDate === existingBefore.firstDate
+        || existingUnpaidBefore.some(p => p.date === input.firstDate)
+      );
+      if (input.firstDate < TODAY && !pastAllowed) { toast('Дата первого платежа не может быть в прошлом'); return; }
+      if (existingBefore && paidBefore > 0 && input.firstDate !== existingBefore.firstDate) {
+        toast('В кредите уже есть оплаченные платежи — дата первого платежа закреплена'); return;
+      }
+      if (!rateOk) { toast('Укажи годовую ставку от 0 до 1000%'); return; }
+      const term = input.term;
+      if (typeof term !== 'number' || !Number.isSafeInteger(term) || term < 1 || term > 360) {
+        toast('Срок — от 1 до 360 месяцев'); return;
+      }
+      if (paidBefore + term > 360) { toast('С учётом оплаченных платежей срок не может превышать 360 месяцев'); return; }
+      const skipDates = existingBefore ? existingBefore.payments.filter(p => p.paid).map(p => p.date) : [];
+      built = makeSchedule(input.kind, input.body, rate as number, term, input.firstDate, [], TODAY, skipDates);
+      if (!built) { toast('Не удалось построить график — проверь сумму, ставку, срок и дату'); return; }
+    }
+    if (built.payments.some(p => !isValidIsoDate(p.date))) {
+      toast('Даты графика выходят за допустимый диапазон (до 2100 года)'); return;
+    }
+    if (built.payments.some(p => !Number.isSafeInteger(p.amt) || !Number.isSafeInteger(p.body)
+      || p.amt <= 0 || p.amt > MAX_AMT || p.body < 0 || p.body > p.amt)) {
+      toast('Не удалось построить график — проверь сумму и параметры'); return;
+    }
+  }
+
+  update(s => {
+    const existing = s.credits.find(c => c.id === id) || null;
+    if (existing && unchanged) {
+      // График не менялся: сохраняем неоплаченные платежи (включая просроченные),
+      // обновляем реквизиты; открытые события пересоздаст ensureCreditEvents.
+      s.events = s.events.filter(e => !(e.credit === id && e.status !== 'paid'));
+      const next: Credit = {
+        ...existing,
+        bank, name, cur: input.cur, acc: acc.id, cat: catId, note,
+        payments: existing.payments.map(p => ({ ...p })),
+      };
+      if (input.amount !== undefined && input.amount !== null) next.amount = input.amount;
+      else delete next.amount;
+      const idx = s.credits.findIndex(c => c.id === id);
+      if (idx >= 0) s.credits[idx] = next;
+      return;
+    }
+    let paidPrefix: CreditPayment[] = [];
+    if (existing) {
+      const oldPaid = existing.payments
+        .map((p, idx) => ({ p, idx }))
+        .filter(x => x.p.paid);
+      const oldToNew = new Map<number, number>();
+      oldPaid.forEach((x, newIdx) => oldToNew.set(x.idx, newIdx));
+      for (const e of s.events) {
+        if (e.credit !== id || e.status !== 'paid') continue;
+        if (typeof e.ci === 'number' && oldToNew.has(e.ci)) e.ci = oldToNew.get(e.ci)!;
+        else { delete e.credit; delete e.ci; }
+      }
+      // Старые неоплаченные вхождения графика убираем — новые создаст ensureCreditEvents.
+      s.events = s.events.filter(e => !(e.credit === id && e.status !== 'paid'));
+      paidPrefix = oldPaid.map(x => ({ ...x.p, paid: true }));
+    }
+
+    const payments: CreditPayment[] = [...paidPrefix, ...((built?.payments) || [])];
+    const next: Credit = {
+      id, bank, name, cur: input.cur, acc: acc.id, cat: catId,
+      body: input.body, kind: input.kind, firstDate, payments, note,
+    };
+    if (input.amount !== undefined && input.amount !== null) next.amount = input.amount;
+    if (built?.ratePct !== undefined) next.ratePct = built.ratePct;
+    if (built?.rateKind) next.rateKind = built.rateKind;
+    if ((input.kind === 'annuity' || input.kind === 'diff') && typeof input.term === 'number') next.term = input.term;
+
+    if (existing) {
+      const idx = s.credits.findIndex(c => c.id === id);
+      if (idx >= 0) s.credits[idx] = next; else s.credits.push(next);
+    } else {
+      s.credits.push(next);
+    }
+  }, true);
+  haptic('success');
+  closeAll(); toast(input.id ? 'Кредит обновлён' : 'Кредит добавлен', true);
+}
+
+export function delCredit(id: string) {
+  const c = state.credits.find(x => x.id === id); if (!c) return;
+  update(s => {
+    // Оплаченная история остаётся обычными расходами, неоплаченные платежи графика уходят.
+    s.events = s.events.filter(e => {
+      if (e.credit !== id) return true;
+      if (e.status === 'paid') { delete e.credit; delete e.ci; return true; }
+      return false;
+    });
+    s.credits = s.credits.filter(x => x.id !== id);
+  }, true);
+  haptic('warning');
+  closeAll(); toast('Кредит удалён', true);
 }
 
 export function rateSet(cur: Currency, val: number) { update(s => { s.rates[cur] = val; s.rateUp = TODAY; }, true); haptic('select'); toast('Курс обновлён', true); }
@@ -372,7 +546,7 @@ export async function rateRefresh() {
   }
 }
 
-// «Сброс» очищает счета/операции/долги/настройки до пустого старта; справочник категорий и курсы остаются.
+// «Сброс» очищает счета/операции/кредиты/настройки до пустого старта; справочник категорий и курсы остаются.
 export function reset() {
   try { localStorage.removeItem(LS); } catch {}
   lastUndo = null;
@@ -482,8 +656,29 @@ if (typeof window !== 'undefined') {
 }
 if (typeof window !== 'undefined') {
   (window as any).__buckru_apply = (snap: any) => {
-    state = { ...state, ...snap, ui: state.ui, tab: state.tab, sheets: state.sheets, toasts: state.toasts } as State;
+    if (!snap || typeof snap !== 'object') return;
+    const { debts: _legacyDebts, ...rest } = snap;
+    const migrated = migrateLegacyEvents(rest.events);
+    const credits = Array.isArray(rest.credits) ? rest.credits : [];
+    const creditIds = new Set(credits.map((c: any) => c?.id));
+    const events = migrated.events.map(e => {
+      if (e.credit && !creditIds.has(e.credit)) {
+        const { credit: _c, ci: _ci, ...clean } = e;
+        return clean as EventItem;
+      }
+      return e;
+    });
+    const hadLegacy = migrated.changed
+      || (Array.isArray(snap.debts) && snap.debts.length > 0)
+      || !Array.isArray(rest.credits);
+    const beforeEvents = events.length;
+    state = {
+      ...state, ...rest, events, credits,
+      ui: state.ui, tab: state.tab, sheets: state.sheets, toasts: state.toasts,
+    } as State;
     ensure(state, TODAY, addD(TODAY, 150));
+    ensureCreditEvents(state, TODAY, addD(TODAY, 150));
     persist(); notify();
+    if (hadLegacy || state.events.length !== beforeEvents) markDirty();
   };
 }

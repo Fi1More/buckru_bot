@@ -1,5 +1,6 @@
 import type { State, EventItem, Currency, Account } from '../types';
 import { mulberry } from './money';
+import { creditRemainingTotal, MAX_SNAPSHOT_EVENTS } from './credit';
 
 export const pad = (n: number) => String(n).padStart(2, '0');
 export const iso = (d: Date) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -44,8 +45,14 @@ export function effect(S: State, e: EventItem, dir: number) {
 }
 export const liquid = (S: State) => S.accounts.filter(a => !a.arch && a.type !== 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
 export const goalsSum = (S: State) => S.accounts.filter(a => !a.arch && a.type === 'goal').reduce((s, a) => s + toB(S, a.bal, a.cur), 0);
-export const oweSum = (S: State) => S.debts.filter(d => d.dir === 'owe').reduce((s, d) => s + toB(S, d.rem, d.cur), 0);
-export const owedSum = (S: State) => S.debts.filter(d => d.dir === 'owed').reduce((s, d) => s + toB(S, d.rem, d.cur), 0);
+// Кредиты: остаток основного долга и остаток к выплате по графику (BYN-копейки).
+export const creditsBodyByn = (S: State) =>
+  S.credits.reduce((s, c) => s + toB(S, Math.max(0, c.body), c.cur), 0);
+export const creditsRemainingByn = (S: State) =>
+  S.credits.reduce((s, c) => {
+    const r = creditRemainingTotal(c);
+    return s + (r === null ? 0 : toB(S, r, c.cur));
+  }, 0);
 export const envDaily = (S: State) => S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0) / dim(NOWY, NOWM);
 
 export function ensure(S: State, from: string, to: string) {
@@ -70,9 +77,11 @@ export function ensure(S: State, from: string, to: string) {
       if (d < from || d > to) continue;
       if (s.ex && s.ex.includes(d)) continue;
       const k = s.id + '|' + d; if (have.has(k)) continue; have.add(k);
+      if (S.events.length >= MAX_SNAPSHOT_EVENTS) break;
       const past = d < TODAY;
       S.events.push({ id: Math.random().toString(36).slice(2, 10), sch: s.id, kind: s.kind === 'pay' ? 'pay' : 'inc', name: s.name, cat: s.cat, acc: s.acc, amt: s.amt, cur: s.cur, date: d, status: past ? (s.overdue ? 'pending' : 'paid') : 'pending', paidAt: past && !s.overdue ? d : null, note: '' });
     }
+    if (S.events.length >= MAX_SNAPSHOT_EVENTS) break;
   }
 }
 export function regenFuture(S: State, sid: string) {
@@ -113,7 +122,7 @@ export const isAnalyticsIn = (e: EventItem) => e.kind === 'inc' || e.kind === 'i
 export function monthStats(S: State) {
   const mk = NOWY + '-' + pad(NOWM + 1);
   const evs = S.events.filter(e => e.date.startsWith(mk) && e.status !== 'skipped');
-  // Долги (debt/debtin/repay) НЕ участвуют в аналитике доходов и расходов.
+  // Легаси-долги (debt/debtin/repay) в старых событиях не участвуют в аналитике.
   const inc = evs.filter(isAnalyticsIn).reduce((s, e) => s + evBase(S, e), 0);
   const pay = evs.filter(isAnalyticsOut).reduce((s, e) => s + evBase(S, e), 0);
   const env = S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0);
@@ -132,7 +141,7 @@ export function monthStats(S: State) {
     save: inc ? Math.round((inc - obligations) / inc * 100) : 0,
     runway: burn > 0 ? Math.max(0, Math.round(free / burn)) : 999,
     liq: obligations > 0 ? (liquid(S) / obligations).toFixed(1) : '∞',
-    worth: liquid(S) + goalsSum(S) + owedSum(S) - oweSum(S),
+    worth: liquid(S) + goalsSum(S) - creditsBodyByn(S),
   };
 }
 

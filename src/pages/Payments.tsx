@@ -66,7 +66,8 @@ export function buildListRows(S: State): PaymentListRow[] {
       const hasUnpaid = S.events.some(x => x.sch === schId && x.status !== 'paid');
       rows.push({ key, e: rep, schId, seriesLabel: repeatLabel(sc), canDelete: (!!sc && !sc.dead) || hasUnpaid });
     } else {
-      rows.push({ key, e: rep, schId: null, seriesLabel: null, canDelete: true });
+      // Платёж по кредиту привязан к графику — удалять его свайпом нельзя (меняется в «Кредитах»).
+      rows.push({ key, e: rep, schId: null, seriesLabel: null, canDelete: !rep.credit });
     }
   }
   rows.sort((a, b) => {
