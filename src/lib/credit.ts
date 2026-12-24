@@ -38,6 +38,34 @@ export function daysBetween(a: string, b: string): number {
   return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86400000);
 }
 
+/**
+ * Даты месячного якоря (тот же кламп 29–31), которые строго раньше before.
+ * Нужны для кредита, оформленного в прошлом: прошедшие месяцы пропускаются,
+ * а оставшийся график стартует с ближайшей даты якоря.
+ */
+export function anchorDatesBefore(anchor: string, before: string): string[] {
+  const out: string[] = [];
+  if (!isValidIsoDate(anchor) || !isValidIsoDate(before)) return out;
+  for (let k = 0; k < 2000; k++) {
+    const d = addMonthsClamped(anchor, k);
+    if (!isValidIsoDate(d)) break;
+    if (d >= before) break;
+    out.push(d);
+  }
+  return out;
+}
+
+/** Первая дата месячного якоря не раньше from (или null, если вышла за 2100). */
+export function anchorFirstOnOrAfter(anchor: string, from: string): string | null {
+  if (!isValidIsoDate(anchor) || !isValidIsoDate(from)) return null;
+  for (let k = 0; k < 2000; k++) {
+    const d = addMonthsClamped(anchor, k);
+    if (!isValidIsoDate(d)) return null;
+    if (d >= from) return d;
+  }
+  return null;
+}
+
 export interface ManualScheduleRow {
   date: string;
   amt: number;

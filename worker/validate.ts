@@ -214,9 +214,6 @@ export function validateSnapshot(input: unknown): ValidationResult {
       return fail(`${p}.amount: invalid amount`);
     }
     if (!isInt(c.body, 0, MAX_AMT)) return fail(`${p}.body: invalid amount`);
-    if (c.amount !== undefined && c.amount !== null && c.body > c.amount) {
-      return fail(`${p}.body: greater than amount`);
-    }
     if (c.ratePct !== undefined && c.ratePct !== null) {
       if (
         typeof c.ratePct !== 'number' ||

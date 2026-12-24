@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { State, Draft, EventItem, Currency, AccountType, Credit, CreditInput, CreditPayment } from './types';
 import { seed } from './lib/demoData';
 import { TODAY, addD, ensure, regenFuture, effect, conv, acc } from './lib/finance';
-import { ensureCreditEvents, migrateLegacyEvents, makeSchedule, isValidIsoDate } from './lib/credit';
+import { ensureCreditEvents, migrateLegacyEvents, makeSchedule, isValidIsoDate, anchorDatesBefore } from './lib/credit';
 import { playCoin, haptic } from './lib/feedback';
 import { initSync, markDirty } from './lib/api'; // СИНК
 
@@ -348,7 +348,6 @@ export function saveCredit(input: CreditInput) {
   }
   if (input.amount !== undefined && input.amount !== null) {
     if (!Number.isSafeInteger(input.amount) || input.amount <= 0 || input.amount > MAX_AMT) { toast('Общая сумма долга должна быть больше нуля'); return; }
-    if (input.amount < input.body) { toast('Общая сумма долга не может быть меньше остатка'); return; }
   }
 
   const id = input.id || newId();
@@ -429,7 +428,9 @@ export function saveCredit(input: CreditInput) {
       firstDate = built.payments[0]?.date || input.firstDate;
     } else {
       if (!isValidIsoDate(input.firstDate)) { toast('Дата первого платежа должна быть в диапазоне 1970–2100'); return; }
-      const pastAllowed = !!existingBefore && (
+      // Новый кредит может стартовать в прошлом (часть платежей уже внесена).
+      // Для существующего в прошлом допустим только исходный якорь или дата его неоплаченного платежа.
+      const pastAllowed = !existingBefore || (
         input.firstDate === existingBefore.firstDate
         || existingUnpaidBefore.some(p => p.date === input.firstDate)
       );
@@ -443,7 +444,23 @@ export function saveCredit(input: CreditInput) {
         toast('Срок — от 1 до 360 месяцев'); return;
       }
       if (paidBefore + term > 360) { toast('С учётом оплаченных платежей срок не может превышать 360 месяцев'); return; }
-      const skipDates = existingBefore ? existingBefore.payments.filter(p => p.paid).map(p => p.date) : [];
+      const paidDates = existingBefore ? existingBefore.payments.filter(p => p.paid).map(p => p.date) : [];
+      let prefixSkip: string[] = [];
+      if (existingBefore) {
+        // Сохраняем ранее пропущенный префикс: даты якоря до первого платежа графика.
+        // Если платежей ещё не было (например, был режим «без графика»), а якорь в прошлом,
+        // пропускаем прошедшие месяцы так же, как для нового кредита.
+        const earliest = existingBefore.payments.reduce<string | null>(
+          (m, p) => (m === null || p.date < m ? p.date : m), null
+        );
+        if (earliest) prefixSkip = anchorDatesBefore(input.firstDate, earliest);
+        else if (input.firstDate < TODAY) prefixSkip = anchorDatesBefore(input.firstDate, TODAY);
+      } else {
+        // Кредит оформлен в прошлом: уже прошедшие месяцы считаем внесёнными,
+        // график из оставшегося тела и числа платежей стартует с ближайшей даты якоря.
+        prefixSkip = anchorDatesBefore(input.firstDate, TODAY);
+      }
+      const skipDates = Array.from(new Set([...paidDates, ...prefixSkip]));
       built = makeSchedule(input.kind, input.body, rate as number, term, input.firstDate, [], TODAY, skipDates);
       if (!built) { toast('Не удалось построить график — проверь сумму, ставку, срок и дату'); return; }
     }

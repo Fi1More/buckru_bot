@@ -3,7 +3,7 @@ import type { State, Sheet, Draft, Currency, AccountType, CreditScheduleKind } f
 import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, saveCredit, delCredit, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
 import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, creditsBodyByCur, creditsRemainingByCur, pISO as pd } from './lib/finance';
-import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct } from './lib/credit';
+import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct, anchorFirstOnOrAfter, isValidIsoDate } from './lib/credit';
 import { money, short, shortTotals, CUR } from './lib/money';
 import { haptic, getHapticEnv, hapticReport, testHaptics, type HapticAttempt } from './lib/feedback';
 import Keypad from './components/Keypad';
@@ -454,6 +454,18 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
   });
   const [note, setNote] = useState(existing?.note || '');
 
+  const autoKind = kind === 'annuity' || kind === 'diff';
+  const pastDate = autoKind && isValidIsoDate(firstDate) && firstDate < TODAY;
+  const pastAnchor = !existing && pastDate;
+  // Прошедшие месяцы реально пропущены, только если первый платёж графика позже якоря
+  // (или платежей ещё нет); у обычного просроченного кредита подсказку не показываем.
+  const minPay = existing && existing.payments.length
+    ? existing.payments.reduce((m, p) => (p.date < m ? p.date : m), existing.payments[0].date)
+    : null;
+  const pastExisting = !!existing && pastDate && (minPay === null || minPay > existing.firstDate);
+  const autoNextDate = pastAnchor ? anchorFirstOnOrAfter(firstDate, TODAY) : null;
+  const autoNextD = autoNextDate ? pd(autoNextDate) : null;
+
   const accs = S.accounts.filter(a => !a.arch && a.type !== 'goal' && a.cur === cur);
   const curAcc = accs.some(a => a.id === accId) ? accId : (accs[0]?.id || '');
   const cats = S.cats.filter(c => !c.arch && c.kind === 'exp');
@@ -501,12 +513,12 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
       </select>
       <label className="fl">Сумма по договору (необязательно)</label>
       <input className="inp" inputMode="decimal" placeholder="напр. 12000" value={amountStr} onChange={e => setAmountStr(e.target.value)} />
-      <div className="xs mut" style={{ marginTop: 4 }}>Справочно: сколько всего брали. На расчёт остатка не влияет.</div>
+      <div className="xs mut" style={{ marginTop: 4 }}>Справочно: сколько всего брали. Может быть меньше остатка — проценты и комиссии увеличивают долг. На расчёт не влияет.</div>
       <label className="fl">Остаток основного долга</label>
       <input className="inp" inputMode="decimal" placeholder="напр. 8500" value={bodyStr} onChange={e => setBodyStr(e.target.value)} readOnly={closed} />
       {closed
         ? <div className="xs mut" style={{ marginTop: 4 }}>Основной долг погашен — остаток 0. График и оставшиеся платежи сохранены; можно менять банк, название, счёт, категорию и заметку.</div>
-        : existing && <div className="xs mut" style={{ marginTop: 4 }}>Укажи остаток на сегодня — новый график строится от него.</div>}
+        : <div className="xs mut" style={{ marginTop: 4 }}>{existing ? 'Укажи остаток на сегодня — новый график строится от него.' : 'Укажи остаток на сегодня — график строится от него, а не от исходной суммы.'}</div>}
       {!closed && <>
       <label className="fl">График платежей</label>
       <Seg opts={[['annuity', 'Аннуитет'], ['diff', 'Диффер.'], ['manual', 'Свой'], ['none', 'Без графика']]} val={kind} on={v => setKind(v as CreditScheduleKind)} />
@@ -530,11 +542,14 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
       </> : <>
         <label className="fl">Годовая ставка, %</label>
         <input className="inp" inputMode="decimal" placeholder="18" value={rateStr} onChange={e => setRateStr(e.target.value)} />
-        <label className="fl">Срок, месяцев</label>
+        <label className="fl">{existing || pastAnchor ? 'Осталось платежей, мес.' : 'Срок, месяцев'}</label>
         <input className="inp" type="number" min={1} max={360} value={termStr} onChange={e => setTermStr(e.target.value)} />
-        <label className="fl">Дата первого платежа</label>
+        <label className="fl">{pastAnchor || pastExisting ? 'Исходная дата платежа (в прошлом)' : 'Дата первого платежа'}</label>
         <input className="inp" type="date" disabled={!!existing && existing.payments.some(p => p.paid)} value={firstDate} onChange={e => setFirstDate(e.target.value || TODAY)} />
         {!!existing && existing.payments.some(p => p.paid) && <div className="xs mut" style={{ marginTop: 4 }}>Есть оплаченные платежи — дата первого платежа закреплена, чтобы не сдвигать график.</div>}
+        {pastAnchor && <div className="xs mut" style={{ marginTop: 4 }}>Дата в прошлом: прошедшие месяцы пропускаются, первый платёж по графику — {autoNextD ? `${autoNextD.getDate()} ${MONS[autoNextD.getMonth()]} ${autoNextD.getFullYear()}` : '—'}. Остаток и число оставшихся платежей указывай на сегодня.</div>}
+        {pastExisting && <div className="xs mut" style={{ marginTop: 4 }}>Дата первого платежа в прошлом: прошедшие месяцы пропущены, срок — число оставшихся платежей. Указывай остаток и срок на сегодня.</div>}
+        {!existing && !pastAnchor && <div className="xs mut" style={{ marginTop: 4 }}>Если часть платежей уже внесена, можно указать исходную дату первого платежа в прошлом — прошедшие месяцы пропустятся.</div>}
         <div className="xs mut" style={{ marginTop: 6 }}>{kind === 'annuity' ? 'Аннуитет: равные платежи; последний корректируется до копейки.' : 'Дифференцированный: равное тело; проценты на остаток.'}</div>
       </>}
       {existing?.rateKind === 'calc' && kind === 'manual' && existing.ratePct !== undefined && <div className="xs mut" style={{ marginTop: 6 }}>Текущая расчётная ставка: {fmtPct(existing.ratePct)}% (XIRR).</div>}
