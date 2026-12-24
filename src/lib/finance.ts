@@ -48,11 +48,31 @@ export const goalsSum = (S: State) => S.accounts.filter(a => !a.arch && a.type =
 // Кредиты: остаток основного долга и остаток к выплате по графику (BYN-копейки).
 export const creditsBodyByn = (S: State) =>
   S.credits.reduce((s, c) => s + toB(S, Math.max(0, c.body), c.cur), 0);
-export const creditsRemainingByn = (S: State) =>
-  S.credits.reduce((s, c) => {
+export interface CurrencyTotal { cur: Currency; amt: number; }
+const CUR_ORDER: Currency[] = ['BYN', 'USD', 'RUB'];
+const totalsByCur = (map: Map<Currency, number>): CurrencyTotal[] => {
+  const list = CUR_ORDER.filter(cur => map.has(cur)).map(cur => ({ cur, amt: map.get(cur) as number }));
+  // Нулевые валюты (закрытые кредиты) не засоряют сводку, если есть ненулевые;
+  // если все кредиты закрыты — оставляем валюты с нулём, чтобы показать «0 ₽», а не «—».
+  const nonZero = list.filter(x => x.amt !== 0);
+  return nonZero.length ? nonZero : list;
+};
+/** Остаток основного долга по валютам кредитов (не сводим к базовой валюте). */
+export const creditsBodyByCur = (S: State): CurrencyTotal[] => {
+  const map = new Map<Currency, number>();
+  for (const c of S.credits) map.set(c.cur, (map.get(c.cur) || 0) + Math.max(0, c.body));
+  return totalsByCur(map);
+};
+/** Остаток к выплате по графику по валютам кредитов; пусто, если графиков нет. */
+export const creditsRemainingByCur = (S: State): CurrencyTotal[] => {
+  const map = new Map<Currency, number>();
+  for (const c of S.credits) {
     const r = creditRemainingTotal(c);
-    return s + (r === null ? 0 : toB(S, r, c.cur));
-  }, 0);
+    if (r === null) continue;
+    map.set(c.cur, (map.get(c.cur) || 0) + r);
+  }
+  return totalsByCur(map);
+};
 export const envDaily = (S: State) => S.cats.filter(c => c.env > 0 && !c.arch).reduce((s, c) => s + c.env, 0) / dim(NOWY, NOWM);
 
 export function ensure(S: State, from: string, to: string) {

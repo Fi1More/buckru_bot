@@ -2,9 +2,9 @@ import React, { useRef, useState } from 'react';
 import type { State, Sheet, Draft, Currency, AccountType, CreditScheduleKind } from './types';
 import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, saveCredit, delCredit, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
-import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, creditsBodyByn, creditsRemainingByn, pISO as pd } from './lib/finance';
+import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, creditsBodyByCur, creditsRemainingByCur, pISO as pd } from './lib/finance';
 import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct } from './lib/credit';
-import { money, short, CUR } from './lib/money';
+import { money, short, shortTotals, CUR } from './lib/money';
 import { haptic, getHapticEnv, hapticReport, testHaptics, type HapticAttempt } from './lib/feedback';
 import Keypad from './components/Keypad';
 import Mascot from './components/Mascot';
@@ -375,14 +375,14 @@ export const parseMoneyInput = (v: string): number => {
 const fmtPct = (n: number) => String(Math.round(n * 100) / 100);
 
 function CreditsSheet({ S }: { S: State }) {
-  const base = S.settings.base, privacy = S.settings.privacy;
-  const hasSched = S.credits.some(c => creditRemainingTotal(c) !== null);
-  const bodyByn = creditsBodyByn(S), remByn = creditsRemainingByn(S);
+  const privacy = S.settings.privacy;
+  const bodyTotals = creditsBodyByCur(S), remTotals = creditsRemainingByCur(S);
+  const multi = bodyTotals.length > 1;
   return (
     <><Head t="Кредиты" />
       {S.credits.length > 0 && <div className="grid2" style={{ marginBottom: 10 }}>
-        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: 18 }}>{short(toBase(S, bodyByn), base, privacy)}</div></div>
-        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{hasSched ? short(toBase(S, remByn), base, privacy) : '—'}</div></div>
+        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: multi ? 14 : 18 }}>{shortTotals(bodyTotals, privacy)}</div></div>
+        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: multi ? 14 : 18, color: '#EF4444' }}>{shortTotals(remTotals, privacy)}</div></div>
       </div>}
       {!S.credits.length && <div className="empty"><i>🏦</i>Кредитов нет — и это отлично.</div>}
       {S.credits.map(c => {

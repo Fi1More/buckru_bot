@@ -12,6 +12,12 @@ export function short(c: number, cur: Currency = 'BYN', privacy = false): string
   const v = Math.abs(c || 0) / 100, s = v >= 10000 ? nf0.format(Math.round(v)) : nf0.format(v);
   return (c < 0 ? '−' : '') + (cur === 'USD' ? '$' + s : s + ' ' + CUR[cur]);
 }
+/** Сумма по валютам кредита: «12 500 ₽» или «12 500 ₽ · 300 $»; пусто → «—». */
+export function shortTotals(items: { cur: Currency; amt: number }[], privacy = false): string {
+  if (!items.length) return '—';
+  if (privacy) return '•••';
+  return items.map(x => short(x.amt, x.cur)).join(' · ');
+}
 export function calcExpr(input: string): number {
   let s = String(input).replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/,/g, '.');
   if (!/^[0-9+\-*/.]+$/.test(s)) return NaN;

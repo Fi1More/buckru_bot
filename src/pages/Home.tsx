@@ -1,8 +1,7 @@
 import React from 'react';
 import { useStore, pushSheet, setTab, loadDemo } from '../store';
-import { monthStats, project, liquid, goalsSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS, creditsBodyByn, creditsRemainingByn } from '../lib/finance';
-import { creditRemainingTotal } from '../lib/credit';
-import { money, short } from '../lib/money';
+import { monthStats, project, liquid, goalsSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS, creditsBodyByCur, creditsRemainingByCur } from '../lib/finance';
+import { money, short, shortTotals } from '../lib/money';
 import Mascot from '../components/Mascot';
 import { ForecastChart } from '../components/ForecastChart';
 import EvRow from '../components/EvRow';
@@ -68,7 +67,9 @@ export default function Home() {
   const mood = pr.minVal < 0 ? 'broke' : (buf > 0 && pr.minVal < buf) ? 'worried' : 'happy';
   const upcoming = S.events.filter(e => e.status === 'pending' && e.date >= TODAY && ['pay','exp'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 5);
   const goals = S.accounts.filter(a => a.type === 'goal' && !a.arch);
-  const hasCreditSchedule = S.credits.some(c => creditRemainingTotal(c) !== null);
+  const creditBodyTotals = creditsBodyByCur(S);
+  const creditRemTotals = creditsRemainingByCur(S);
+  const creditTotalsMulti = creditBodyTotals.length > 1;
   return (
     <div>
       <h1 className="pg fu">{MON[NOWM][0].toUpperCase() + MON[NOWM].slice(1)} {NOWY}<small>доживу до зарплаты — научно</small></h1>
@@ -97,8 +98,8 @@ export default function Home() {
       </div>
       <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Кредиты<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('credits')}>подробнее →</button></div>
       <div className="grid2 fu" style={{ '--i': 9 } as React.CSSProperties}>
-        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: 18, color: '#7C3AED' }}>{S.credits.length ? short(toBase(S, creditsBodyByn(S)), base, S.settings.privacy) : '—'}</div></div>
-        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: 18, color: '#EF4444' }}>{hasCreditSchedule ? short(toBase(S, creditsRemainingByn(S)), base, S.settings.privacy) : '—'}</div></div>
+        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#7C3AED' }}>{shortTotals(creditBodyTotals, S.settings.privacy)}</div></div>
+        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#EF4444' }}>{shortTotals(creditRemTotals, S.settings.privacy)}</div></div>
       </div>
       <div className="sect fu" style={{ '--i': 10 } as React.CSSProperties}>Копилки<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('goals')}>все →</button></div>
       <div className="fu" style={{ '--i': 11 } as React.CSSProperties}>
