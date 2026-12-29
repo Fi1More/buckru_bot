@@ -163,11 +163,12 @@ export default function Payments() {
           const canSwipe = listMode && it.canDelete;
           return (
             <React.Fragment key={it.key}>
-              {head && <div className="sect" style={{ margin: '12px 2px 4px', fontSize: 12, color: 'var(--mut)' }}>{d.getDate()} {MONS[d.getMonth()]} · {WD[(d.getDay() + 6) % 7]}</div>}
+              {head && <div className="sect" style={{ margin: '12px 0 4px', fontSize: 12, color: 'var(--mut)' }}>{d.getDate()} {MONS[d.getMonth()]} · {WD[(d.getDay() + 6) % 7]}</div>}
               <EvRow
                 S={S}
                 e={e}
                 withBtn
+                showDate={false}
                 seriesLabel={listMode ? it.seriesLabel : undefined}
                 swipeKey={canSwipe ? it.key : undefined}
                 onDelete={canSwipe ? () => { if (it.schId !== null) delSeries(it.schId); else delEvent(e.id); } : undefined}

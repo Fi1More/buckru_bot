@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import type { State, Sheet, Draft, Currency, AccountType, CreditScheduleKind } from './types';
 import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, saveCredit, delCredit, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
-import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, creditsBodyByCur, creditsRemainingByCur, pISO as pd } from './lib/finance';
+import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, conv, toBase, toB, creditsBodyByCur, creditsRemainingByCur, pISO as pd } from './lib/finance';
 import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct, anchorFirstOnOrAfter, isValidIsoDate, addMonthsClamped, compressManualRows, manualMonthIndex } from './lib/credit';
 import { money, short, shortTotals, CUR } from './lib/money';
 import { haptic, getHapticEnv, hapticReport, testHaptics, type HapticAttempt } from './lib/feedback';
@@ -163,7 +163,7 @@ function PaySheet({ S, data }: { S: State; data: any }) {
         <div className="black" style={{ fontSize: 26, color: isOut(e) || isTrf ? '#1B1430' : '#16A34A' }}>{(isOut(e) ? '−' : isTrf ? '' : '+') + money(e.amt, e.cur, S.settings.privacy).replace('−', '')}</div>
         <div className="b" style={{ marginTop: 2 }}>{e.name}</div>
         <div className="sm mut">{c.name} · {acc(S, e.acc)?.name || ''} · {pd(e.date).getDate()} {MONS[pd(e.date).getMonth()]}</div>
-        <div style={{ marginTop: 8 }}><StatusPill e={e} />{s && !s.dead && s.paused && <span className="pill gry">пауза</span>}</div>
+        {(e.status !== 'pending' || e.date <= TODAY || (s && !s.dead && s.paused)) && <div style={{ marginTop: 8 }}><StatusPill e={e} showDate={false} />{s && !s.dead && s.paused && <span className="pill gry">пауза</span>}</div>}
         {cr && <div className="xs mut" style={{ marginTop: 8 }}>🏦 {cr.bank}{cr.name ? ' · ' + cr.name : ''}{cp ? ' · тело ' + money(cp.body, e.cur, S.settings.privacy) + ' · проценты ' + money(Math.max(0, cp.amt - cp.body), e.cur, S.settings.privacy) : ''}</div>}
         {cr && <div className="xs mut" style={{ marginTop: 4 }}>Остаток основного долга по кредиту: {money(cr.body, cr.cur, S.settings.privacy)}</div>}
         {e.note && <div className="xs mut" style={{ marginTop: 6 }}>📝 {e.note}</div>}
@@ -184,7 +184,10 @@ function PaySheet({ S, data }: { S: State; data: any }) {
       </div>
       {e.credit && <div className="xs mut" style={{ marginTop: 8, textAlign: 'center' }}>Платёж привязан к графику кредита — даты и суммы меняются в разделе «Кредиты».</div>}
       {!!hist.length && <><div className="sect">История серии</div><div className="card">{hist.map(h => (
-        <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} {pd(h.date).getFullYear()}</div><StatusPill e={h} /><div className="amt">{money(h.amt, h.cur, S.settings.privacy)}</div></div>
+        <div className="payrow" key={h.id} style={{ cursor: 'default' }}>
+          <div className="pr-main"><div className="nm" style={{ fontSize: 13 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} {pd(h.date).getFullYear()}</div></div>
+          <div className="pr-right"><StatusPill e={h} showDate={false} /><div className="amt">{money(h.amt, h.cur, S.settings.privacy)}</div></div>
+        </div>
       ))}</div></>}
     </>
   );
@@ -195,7 +198,7 @@ function DaySheet({ S, data }: { S: State; data: any }) {
   const d = pd(data.d);
   return (
     <><Head t={d.getDate() + ' ' + MONS[d.getMonth()] + ' · ' + WD[(d.getDay() + 6) % 7]} />
-      {list.length ? <div className="card">{list.map(e => <EvRow key={e.id} S={S} e={e} withBtn onOpen={id => pushSheet('pay', { id })} />)}</div> : <div className="empty"><i>🌴</i>В этот день ничего не платим. Красота.</div>}
+      {list.length ? <div className="card">{list.map(e => <EvRow key={e.id} S={S} e={e} withBtn showDate={false} onOpen={id => pushSheet('pay', { id })} />)}</div> : <div className="empty"><i>🌴</i>В этот день ничего не платим. Красота.</div>}
       <button className="btn pri" style={{ marginTop: 10 }} onClick={() => { closeAll(); pushSheet('fab', { date: data.d }); }}>+ Добавить на этот день</button>
     </>
   );
@@ -219,7 +222,7 @@ function GoalSheet({ S, data }: { S: State; data: any }) {
   const g = acc(S, data.id); if (!g) return <Head t="Копилка" />;
   const p = Math.min(100, g.bal / (g.target || 1) * 100), done = p >= 100;
   const mood = done ? 'happy' : p > 0 ? 'worried' : 'broke';
-  const hist = S.events.filter(e => e.kind === 'trf' && e.to === g.id).sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 8);
+  const hist = S.events.filter(e => e.kind === 'trf' && e.to === g.id).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).slice(0, 8);
   return (
     <><Head t={'Копилка · ' + g.name} />
       <div className="card" style={{ textAlign: 'center', padding: 20 }}>
@@ -232,19 +235,39 @@ function GoalSheet({ S, data }: { S: State; data: any }) {
       </div>
       <button className="btn pri" onClick={() => pushSheet('keypad', { title: 'Закинуть в «' + g.name + '»', curs: [g.cur], cur: g.cur, cb: (c: number) => goalDep(g.id, c) })}>💸 Закинуть</button>
       <button className="btn sec" style={{ marginTop: 8 }} onClick={() => pushSheet('goalHist', { id: g.id })}>История операций</button>
-      {!!hist.length && <><div className="sect">Последние пополнения</div><div className="card">{hist.map(h => (
-        <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} · {acc(S, h.acc)?.name || ''}</div><div className="amt" style={{ color: '#16A34A' }}>+{money(Math.round(h.amt * (S.rates[h.cur] || 1) / (S.rates[g.cur] || 1)), g.cur, S.settings.privacy)}</div></div>
-      ))}</div></>}
+      {!!hist.length && <><div className="sect">Последние пополнения</div><div className="card">{hist.map(h => {
+        const an = acc(S, h.acc)?.name || '';
+        return (
+          <div className="payrow" key={h.id} style={{ cursor: 'default' }}>
+            <div className="pr-main">
+              <div className="nm" style={{ fontSize: 13 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]}</div>
+              {an && <div className="sb"><span className="pr-txt">{an}</span></div>}
+            </div>
+            <div className="pr-right"><div className="amt" style={{ color: '#16A34A' }}>+{money(Math.round(conv(S, h.amt, h.cur, g.cur)), g.cur, S.settings.privacy)}</div></div>
+          </div>
+        );
+      })}</div></>}
     </>
   );
 }
 
 function GoalHistSheet({ S, data }: { S: State; data: any }) {
-  const g = acc(S, data.id); const hist = S.events.filter(e => e.kind === 'trf' && e.to === data.id);
+  const g = acc(S, data.id); const hist = S.events.filter(e => e.kind === 'trf' && e.to === data.id).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
   const gc: Currency = g?.cur || 'BYN';
   return (
     <><Head t={'История · ' + (g?.name || '')} />
-      {hist.length ? <div className="card">{hist.map(h => <div className="payrow" key={h.id} style={{ cursor: 'default' }}><div className="sb" style={{ flex: 1 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]} · {acc(S, h.acc)?.name || ''}</div><div className="amt" style={{ color: '#16A34A' }}>+{money(Math.round(h.amt * (S.rates[h.cur] || 1) / (S.rates[gc] || 1)), gc, S.settings.privacy)}</div></div>)}</div> : <div className="empty"><i>🫙</i>Пока пусто. Копилка грустит.</div>}
+      {hist.length ? <div className="card">{hist.map(h => {
+        const an = acc(S, h.acc)?.name || '';
+        return (
+          <div className="payrow" key={h.id} style={{ cursor: 'default' }}>
+            <div className="pr-main">
+              <div className="nm" style={{ fontSize: 13 }}>{pd(h.date).getDate()} {MONS[pd(h.date).getMonth()]}</div>
+              {an && <div className="sb"><span className="pr-txt">{an}</span></div>}
+            </div>
+            <div className="pr-right"><div className="amt" style={{ color: '#16A34A' }}>+{money(Math.round(conv(S, h.amt, h.cur, gc)), gc, S.settings.privacy)}</div></div>
+          </div>
+        );
+      })}</div> : <div className="empty"><i>🫙</i>Пока пусто. Копилка грустит.</div>}
     </>
   );
 }
@@ -310,7 +333,7 @@ function CatsSheet({ S }: { S: State }) {
   const Row = ({ c }: { c: State['cats'][number] }) => (
     <div className="payrow" onClick={() => pushSheet('catForm', { id: c.id })}>
       <div className="catic" style={{ background: c.color + '1A' }}>{c.icon}</div>
-      <div style={{ flex: 1 }}><div className="nm">{c.name}</div>{c.env > 0 && <div className="sb">конверт {short(c.env, 'BYN', S.settings.privacy)} / мес</div>}</div>
+      <div className="pr-main"><div className="nm">{c.name}</div>{c.env > 0 && <div className="sb"><span className="pr-txt">конверт {short(c.env, 'BYN', S.settings.privacy)} / мес</span></div>}</div>
       <div className="ch mut">›</div>
     </div>
   );
@@ -323,7 +346,7 @@ function CatsSheet({ S }: { S: State }) {
       {S.cats.some(c => c.arch) && <><div className="sect">Архив</div><div className="card">{S.cats.filter(c => c.arch).map(c => (
         <div className="payrow" key={c.id} style={{ cursor: 'default' }}>
           <div className="catic" style={{ background: c.color + '1A', opacity: .6 }}>{c.icon}</div>
-          <div style={{ flex: 1 }}><div className="nm" style={{ opacity: .6 }}>{c.name}</div><div className="sb">{c.kind === 'exp' ? 'расход' : 'доход'}</div></div>
+          <div className="pr-main"><div className="nm" style={{ opacity: .6 }}>{c.name}</div><div className="sb"><span className="pr-txt">{c.kind === 'exp' ? 'расход' : 'доход'}</span></div></div>
           <button className="btn sec sm" style={{ width: 'auto' }} onClick={() => update(s => { const x = s.cats.find(y => y.id === c.id); if (x) x.arch = false; }, true)}>Вернуть</button>
         </div>
       ))}</div></>}

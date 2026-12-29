@@ -5,12 +5,17 @@ import { money } from '../lib/money';
 import { pay } from '../store';
 import { haptic } from '../lib/feedback';
 
-export function StatusPill({ e }: { e: EventItem }) {
+function statusPillNode(e: EventItem, showDate: boolean): React.ReactNode {
   if (e.status === 'paid') return <span className="pill grn">оплачено</span>;
   if (e.status === 'skipped') return <span className="pill gry">пропущено</span>;
   if (e.date < TODAY) return <span className="pill red">просрочено</span>;
   if (e.date === TODAY) return <span className="pill amb">сегодня</span>;
+  if (!showDate) return null;
   return <span className="pill pur">{pISO(e.date).getDate()} {MONS[pISO(e.date).getMonth()]}</span>;
+}
+
+export function StatusPill({ e, showDate = true }: { e: EventItem; showDate?: boolean }) {
+  return <>{statusPillNode(e, showDate)}</>;
 }
 
 const SWIPE_W = 90;
@@ -42,19 +47,54 @@ function bindSwipeGlobals() {
   }, true);
 }
 
-function RowContent({ S, e, withBtn, seriesLabel }: { S: State; e: EventItem; withBtn?: boolean; seriesLabel?: string | null }) {
+function compactSeries(label: string): string {
+  if (label === 'разово' || label === 'серия удалена') return label;
+  return '🔁 ' + label
+    .replace(/^ежемесячно · /, 'ежемес. ')
+    .replace(/^каждые (\d+) мес · /, 'кажд. $1 мес · ')
+    .replace(/^ежегодно · /, 'ежегодно ');
+}
+
+function normName(s: string): string {
+  return s.trim().toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]/g, '');
+}
+
+function RowContent({ S, e, withBtn, seriesLabel, showDate = true }: {
+  S: State; e: EventItem; withBtn?: boolean; seriesLabel?: string | null; showDate?: boolean;
+}) {
   const c = cat(S, e.cat), out = isOut(e), trf = e.kind === 'trf';
   const amt = (trf ? '' : out ? '−' : '+') + money(e.amt, e.cur, S.settings.privacy).replace('−', '');
+  const cr = e.credit ? S.credits.find(x => x.id === e.credit) || null : null;
+  const title = cr ? `${cr.bank}${cr.name ? ` «${cr.name}»` : ''}` : e.name;
+  const accName = acc(S, e.acc)?.name || '';
+  let showAcc = !!accName;
+  if (showAcc && cr) {
+    const a = normName(accName), b = normName(cr.bank);
+    // Банк уже в заголовке — не дублируем его названием счёта в мете.
+    if (b && (a === b || a.includes(b) || b.includes(a))) showAcc = false;
+  }
+  const statusNode = statusPillNode(e, showDate);
+  const metaParts: string[] = [];
+  if (cr) metaParts.push('кредит');
+  if (showAcc) metaParts.push(accName);
+  if (seriesLabel) metaParts.push(compactSeries(seriesLabel));
+  const metaText = metaParts.join(' · ');
   return (
     <>
       <div className="catic" style={{ background: c.color + '1A' }}>{c.icon}</div>
-      <div>
-        <div className="nm">{e.name}</div>
-        <div className="sb">{acc(S, e.acc)?.name || ''} · <StatusPill e={e} />{e.credit && <span className="pill pur" style={{ marginLeft: 4 }}>кредит</span>}</div>
-        {seriesLabel && <div className="replab">{seriesLabel}</div>}
+      <div className="pr-main">
+        <div className="nm" title={title}>{title}</div>
+        {(statusNode || metaText) && (
+          <div className="sb">
+            {statusNode && <span className="sb-pill">{statusNode}</span>}
+            {metaText && <span className="pr-txt" title={metaText}>{metaText}</span>}
+          </div>
+        )}
       </div>
-      <div className="amt" style={{ color: out || trf ? '#1B1430' : '#16A34A' }}>{amt}</div>
-      {withBtn && e.status === 'pending' && <button type="button" className="paybtn" title="оплатил" onClick={ev => { ev.stopPropagation(); pay(e.id); }}>✓</button>}
+      <div className="pr-right">
+        <div className="amt" style={{ color: out || trf ? '#1B1430' : '#16A34A' }}>{amt}</div>
+        {withBtn && e.status === 'pending' && <button type="button" className="paybtn" title="оплатил" onClick={ev => { ev.stopPropagation(); pay(e.id); }}>✓</button>}
+      </div>
     </>
   );
 }
@@ -67,9 +107,9 @@ interface DragState {
   axis: 'x' | 'y' | null;
 }
 
-function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, swipeKey, onDelete }: {
+function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, swipeKey, onDelete }: {
   S: State; e: EventItem; withBtn?: boolean; onOpen?: (id: string) => void;
-  seriesLabel?: string | null; swipeKey: string; onDelete: () => void;
+  seriesLabel?: string | null; showDate?: boolean; swipeKey: string; onDelete: () => void;
 }) {
   const [offset, setOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -234,23 +274,23 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, swipeKey, onDelete }: {
           onLostPointerCapture={onLostPointerCapture}
           onClick={onRowClick}
         >
-          <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} />
+          <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} />
         </div>
       </div>
     </div>
   );
 }
 
-export default function EvRow({ S, e, withBtn, onOpen, seriesLabel, swipeKey, onDelete }: {
+export default function EvRow({ S, e, withBtn, onOpen, seriesLabel, showDate = true, swipeKey, onDelete }: {
   S: State; e: EventItem; withBtn?: boolean; onOpen?: (id: string) => void;
-  seriesLabel?: string | null; swipeKey?: string; onDelete?: () => void;
+  seriesLabel?: string | null; showDate?: boolean; swipeKey?: string; onDelete?: () => void;
 }) {
   if (swipeKey && onDelete) {
-    return <SwipeRow S={S} e={e} withBtn={withBtn} onOpen={onOpen} seriesLabel={seriesLabel} swipeKey={swipeKey} onDelete={onDelete} />;
+    return <SwipeRow S={S} e={e} withBtn={withBtn} onOpen={onOpen} seriesLabel={seriesLabel} showDate={showDate} swipeKey={swipeKey} onDelete={onDelete} />;
   }
   return (
     <div className="payrow" onClick={() => onOpen?.(e.id)}>
-      <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} />
+      <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} />
     </div>
   );
 }
