@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useStore, setTab, setSetting, closeSheet, pushSheet, undo } from '../store';
 import { short } from '../lib/money';
 import Mascot from './Mascot';
@@ -10,6 +10,12 @@ import { renderSheet } from '../sheets';
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const S = useStore();
   const top = S.sheets[S.sheets.length - 1];
+  const mainRef = useRef<HTMLElement>(null);
+  // При смене вкладки — всегда к началу экрана (общий main для всех вкладок).
+  // useLayoutEffect — сброс до отрисовки, без кадра со старым scrollTop.
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [S.tab]);
   // Telegram BackButton: закрывает верхнюю шторку.
   useEffect(() => {
     const bb = (window as any)?.Telegram?.WebApp?.BackButton;
@@ -28,7 +34,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <button className="icobtn" title="звук" onClick={() => setSetting('sound', !S.settings.sound)}>{S.settings.sound ? <ISound size={17} /> : <IMute size={17} />}</button>
         <button className="icobtn" title="скрыть суммы" onClick={() => setSetting('privacy', !S.settings.privacy)}>{S.settings.privacy ? <IEyeOff size={17} /> : <IEye size={17} />}</button>
       </header>
-      <main id="main">{children}</main>
+      <main id="main" ref={mainRef}>{children}</main>
       <nav className="tabbar">
         <TabButton on={S.tab === 'home'} label="Главная" onClick={() => setTab('home')}><IHome /></TabButton>
         <TabButton on={S.tab === 'pay'} label="Платежи" onClick={() => setTab('pay')}><ICal /></TabButton>

@@ -96,25 +96,29 @@ export default function Home() {
       <div className="card fu" style={{ '--i': 7 } as React.CSSProperties}>
         {upcoming.length ? upcoming.map(e => <EvRow key={e.id} S={S} e={e} withBtn onOpen={id => pushSheet('pay', { id })} />) : <div className="empty"><i>🎉</i>Всё оплачено. Подозрительно спокойно.</div>}
       </div>
-      <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Кредиты<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('credits')}>подробнее →</button></div>
-      <div className="grid2 fu" style={{ '--i': 9 } as React.CSSProperties}>
-        <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#7C3AED' }}>{shortTotals(creditBodyTotals, S.settings.privacy)}</div></div>
-        <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#EF4444' }}>{shortTotals(creditRemTotals, S.settings.privacy)}</div></div>
-      </div>
-      <div className="sect fu" style={{ '--i': 10 } as React.CSSProperties}>Копилки<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('goals')}>все →</button></div>
-      <div className="fu" style={{ '--i': 11 } as React.CSSProperties}>
-        {goals.map(g => {
-          const p = Math.min(100, Math.round(g.bal / (g.target || 1) * 100));
-          const balBase = Math.round(conv(S, g.bal, g.cur, base));
-          const targetBase = Math.round(conv(S, g.target || 0, g.cur, base));
-          return (
-            <div className="card" key={g.id} style={{ marginBottom: 8, cursor: 'pointer' }} onClick={() => pushSheet('goal', { id: g.id })}>
-              <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(balBase, base, S.settings.privacy)} из {money(targetBase, base, S.settings.privacy)}</div></div><div className="black" style={{ color: 'var(--vio)' }}>{p}%</div></div>
-              <div className="prog" style={{ marginTop: 10 }}><i style={{ width: p + '%' }} /></div>
-            </div>
-          );
-        })}
-      </div>
+      {S.credits.length > 0 && <>
+        <div className="sect fu" style={{ '--i': 8 } as React.CSSProperties}>Кредиты<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('credits')}>подробнее →</button></div>
+        <div className="grid2 fu" style={{ '--i': 9 } as React.CSSProperties}>
+          <div className="card"><div className="sm mut b">Остаток основного долга</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#7C3AED' }}>{shortTotals(creditBodyTotals, S.settings.privacy)}</div></div>
+          <div className="card"><div className="sm mut b">К выплате по графику</div><div className="black" style={{ fontSize: creditTotalsMulti ? 14 : 18, color: '#EF4444' }}>{shortTotals(creditRemTotals, S.settings.privacy)}</div></div>
+        </div>
+      </>}
+      {goals.length > 0 && <>
+        <div className="sect fu" style={{ '--i': 10 } as React.CSSProperties}>Копилки<span className="sp" /><button className="linkbtn" onClick={() => pushSheet('goals')}>все →</button></div>
+        <div className="fu" style={{ '--i': 11 } as React.CSSProperties}>
+          {goals.map(g => {
+            const p = Math.min(100, Math.round(g.bal / (g.target || 1) * 100));
+            const balBase = Math.round(conv(S, g.bal, g.cur, base));
+            const targetBase = Math.round(conv(S, g.target || 0, g.cur, base));
+            return (
+              <div className="card" key={g.id} style={{ marginBottom: 8, cursor: 'pointer' }} onClick={() => pushSheet('goal', { id: g.id })}>
+                <div className="row"><div className="catic" style={{ background: '#F1E8FE' }}>{g.icon}</div><div style={{ flex: 1 }}><div className="b">{g.name}</div><div className="xs mut">{money(balBase, base, S.settings.privacy)} из {money(targetBase, base, S.settings.privacy)}</div></div><div className="black" style={{ color: 'var(--vio)' }}>{p}%</div></div>
+                <div className="prog" style={{ marginTop: 10 }}><i style={{ width: p + '%' }} /></div>
+              </div>
+            );
+          })}
+        </div>
+      </>}
     </div>
   );
 }
