@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { State, Draft, EventItem, Currency, AccountType, Credit, CreditInput, CreditPayment } from './types';
 import { seed } from './lib/demoData';
 import { TODAY, addD, ensure, regenFuture, effect, conv, acc } from './lib/finance';
-import { ensureCreditEvents, migrateLegacyEvents, makeSchedule, isValidIsoDate, anchorDatesBefore } from './lib/credit';
+import { ensureCreditEvents, migrateLegacyEvents, makeSchedule, isValidIsoDate, anchorDatesBefore, addMonthsClamped, manualMonthIndex, compressManualRows, expandManualChanges, manualDueDates } from './lib/credit';
 import { playCoin, haptic } from './lib/feedback';
 import { initSync, markDirty } from './lib/api'; // СИНК
 
@@ -396,9 +396,10 @@ export function saveCredit(input: CreditInput) {
         && input.term === existingUnpaidBefore.length
         && input.firstDate === existingBefore.firstDate;
     } else if (input.kind === 'manual') {
-      const a = existingUnpaidBefore.map(p => ({ date: p.date, amt: p.amt })).sort(rowCmp);
-      const b = manualRows.slice().sort(rowCmp);
-      unchanged = a.length > 0 && a.length === b.length
+      const a = compressManualRows(existingUnpaidBefore);
+      const b = manualRows.slice().sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+      unchanged = typeof input.term === 'number' && input.term === existingUnpaidBefore.length
+        && a.length > 0 && a.length === b.length
         && a.every((r, i) => r.date === b[i].date && r.amt === b[i].amt);
     } else if (input.kind === 'none') {
       unchanged = input.firstDate === existingBefore.firstDate;
@@ -413,19 +414,67 @@ export function saveCredit(input: CreditInput) {
       built = { payments: [] };
     } else if (input.kind === 'manual') {
       if (!manualRows.length) { toast('Добавь хотя бы один платёж в график'); return; }
-      if (paidBefore + manualRows.length > 360) { toast('Слишком много платежей в графике (с учётом оплаченных максимум 360)'); return; }
+      const term = input.term;
+      if (typeof term !== 'number' || !Number.isSafeInteger(term) || term < 1 || term > 360) {
+        toast('Срок — от 1 до 360 месяцев'); return;
+      }
+      if (paidBefore + term > 360) { toast('С учётом оплаченных платежей срок не может превышать 360 месяцев'); return; }
       for (let i = 0; i < manualRows.length; i++) {
         const r = manualRows[i];
         if (!isValidIsoDate(r.date)) { toast(`Платёж №${i + 1}: проверь дату (1970–2100)`); return; }
         if (!Number.isSafeInteger(r.amt) || r.amt <= 0) { toast(`Платёж №${i + 1}: сумма должна быть больше нуля`); return; }
         if (r.date < TODAY) { toast(`Платёж №${i + 1}: дата не может быть в прошлом — перенеси его`); return; }
       }
-      const total = manualRows.reduce((sum, r) => sum + r.amt, 0);
+      const indexed = manualRows.map((r, idx) => ({ ...r, idx }))
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.idx - b.idx));
+      for (let i = 1; i < indexed.length; i++) {
+        if (indexed[i].date === indexed[i - 1].date) {
+          toast(`Платёж №${indexed[i].idx + 1}: дата уже указана`); return;
+        }
+      }
+      let anchor = indexed[0].date;
+      let startMonth = 0;
+      const paidDates = existingBefore ? existingBefore.payments.filter(p => p.paid).map(p => p.date) : [];
+      // Для существующего своего графика сохраняем исходный якорь (важно для 29–31 чисел):
+      // первая оставшаяся строка может быть уже сдвинутой датой после списания клампа.
+      if (existingBefore && existingBefore.kind === 'manual'
+        && isValidIsoDate(existingBefore.firstDate) && existingBefore.firstDate <= anchor) {
+        for (let k = 0; k < 360; k++) {
+          const d = addMonthsClamped(existingBefore.firstDate, k);
+          if (!isValidIsoDate(d)) break;
+          if (d === anchor) { anchor = existingBefore.firstDate; startMonth = k; break; }
+          if (d > anchor) break;
+        }
+      }
+      if (startMonth + term > 360) {
+        toast('Срок с учётом уже прошедших месяцев не может превышать 360'); return;
+      }
+      const dueDates = manualDueDates(anchor, startMonth, term, paidDates);
+      if (!dueDates) {
+        toast('Срок с учётом уже прошедших/оплаченных месяцев не может превышать 360'); return;
+      }
+      for (let i = 0; i < indexed.length; i++) {
+        const r = indexed[i];
+        if (!dueDates.includes(r.date)) {
+          if (paidDates.includes(r.date)) {
+            toast(`Платёж №${r.idx + 1}: эта дата уже оплачена — укажи другую`);
+          } else if (r.date > dueDates[dueDates.length - 1]) {
+            toast(`Платёж №${r.idx + 1}: дата позже окончания срока (${term} мес.)`);
+          } else {
+            const nearest = dueDates.find(d => d >= r.date) || null;
+            toast(`Платёж №${r.idx + 1}: дата должна быть на ежемесячной сетке от ${anchor}${nearest ? ` (например, ${nearest})` : ''}`);
+          }
+          return;
+        }
+      }
+      const expanded = expandManualChanges(anchor, term, indexed.map(r => ({ date: r.date, amt: r.amt })), startMonth, paidDates);
+      if (!expanded) { toast('Не удалось развернуть график — проверь даты, суммы и срок'); return; }
+      const total = expanded.reduce((sum, r) => sum + r.amt, 0);
       if (!Number.isSafeInteger(total) || total > MAX_AMT) { toast('Слишком большая сумма графика'); return; }
       if (total < input.body) { toast('Сумма платежей меньше остатка основного долга'); return; }
-      built = makeSchedule('manual', input.body, 0, 0, input.firstDate, manualRows, TODAY);
+      built = makeSchedule('manual', input.body, 0, 0, anchor, expanded, TODAY);
       if (!built) { toast('Не удалось посчитать ставку по графику — проверь даты, суммы и остаток'); return; }
-      firstDate = built.payments[0]?.date || input.firstDate;
+      firstDate = anchor;
     } else {
       if (!isValidIsoDate(input.firstDate)) { toast('Дата первого платежа должна быть в диапазоне 1970–2100'); return; }
       // Новый кредит может стартовать в прошлом (часть платежей уже внесена).
@@ -515,7 +564,7 @@ export function saveCredit(input: CreditInput) {
     if (input.amount !== undefined && input.amount !== null) next.amount = input.amount;
     if (built?.ratePct !== undefined) next.ratePct = built.ratePct;
     if (built?.rateKind) next.rateKind = built.rateKind;
-    if ((input.kind === 'annuity' || input.kind === 'diff') && typeof input.term === 'number') next.term = input.term;
+    if ((input.kind === 'annuity' || input.kind === 'diff' || input.kind === 'manual') && typeof input.term === 'number') next.term = input.term;
 
     if (existing) {
       const idx = s.credits.findIndex(c => c.id === id);

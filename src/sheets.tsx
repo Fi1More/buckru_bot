@@ -3,7 +3,7 @@ import type { State, Sheet, Draft, Currency, AccountType, CreditScheduleKind } f
 import { pushSheet, replaceSheet, closeSheet, closeAll, pay, skip, pause, delEvent, delSeries, saveDraft, saveCredit, delCredit, goalDep, rateSet, rateRefresh, reset, loadDemo, finishOnboard, setSetting, update, get, toast } from './store';
 import type { OnboardAccount, OnboardItem } from './store';
 import { TODAY, addD, pISO, MONS, WD, acc, cat, isOut, toBase, toB, creditsBodyByCur, creditsRemainingByCur, pISO as pd } from './lib/finance';
-import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct, anchorFirstOnOrAfter, isValidIsoDate } from './lib/credit';
+import { creditRemainingTotal, creditTotalOverpay, creditNextPayment, creditProgressPct, anchorFirstOnOrAfter, isValidIsoDate, addMonthsClamped, compressManualRows, manualMonthIndex } from './lib/credit';
 import { money, short, shortTotals, CUR } from './lib/money';
 import { haptic, getHapticEnv, hapticReport, testHaptics, type HapticAttempt } from './lib/feedback';
 import Keypad from './components/Keypad';
@@ -444,12 +444,16 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
   const [rateStr, setRateStr] = useState(existing?.ratePct !== undefined && existing?.rateKind !== 'calc' ? String(existing.ratePct) : '18');
   const [termStr, setTermStr] = useState(() => {
     if (!existing) return '12';
-    if ((existing.kind === 'annuity' || existing.kind === 'diff') && openPayments.length > 0) return String(Math.min(360, openPayments.length));
+    if ((existing.kind === 'annuity' || existing.kind === 'diff' || existing.kind === 'manual') && openPayments.length > 0) {
+      return String(Math.min(360, openPayments.length));
+    }
     return existing.term ? String(existing.term) : '12';
   });
   const [firstDate, setFirstDate] = useState(() => existing?.firstDate || addD(TODAY, 7));
   const [rows, setRows] = useState<{ date: string; amt: string }[]>(() => {
-    const open = existing?.kind === 'manual' ? openPayments.map(p => ({ date: p.date, amt: numStr(p.amt) })) : [];
+    const open = existing?.kind === 'manual'
+      ? compressManualRows(openPayments).map(r => ({ date: r.date, amt: numStr(r.amt) }))
+      : [];
     return open.length ? open : [{ date: addD(TODAY, 7), amt: '' }];
   });
   const [note, setNote] = useState(existing?.note || '');
@@ -472,7 +476,18 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
   const curCat = cats.some(c => c.id === catId) ? catId : (cats[0]?.id || '');
   const updRow = (i: number, p: Partial<{ date: string; amt: string }>) => setRows(x => x.map((r, j) => j === i ? { ...r, ...p } : r));
   const removeRow = (i: number) => setRows(x => x.filter((_, j) => j !== i));
-  const addRow = () => setRows(x => [...x, { date: addD(TODAY, 7 + x.length * 30), amt: '' }]);
+  const addRow = () => setRows(x => {
+    const first = x[0]?.date;
+    const anchor = existing?.kind === 'manual' && isValidIsoDate(existing.firstDate)
+      ? existing.firstDate
+      : (first && isValidIsoDate(first) ? first : addD(TODAY, 7));
+    let maxIdx = -1;
+    for (const r of x) {
+      const idx = manualMonthIndex(anchor, r.date, 360);
+      if (idx !== null && idx > maxIdx) maxIdx = idx;
+    }
+    return [...x, { date: addMonthsClamped(anchor, maxIdx + 1), amt: '' }];
+  });
 
   const save = () => {
     const amount = amountStr.trim() ? parseMoneyInput(amountStr) : null;
@@ -486,8 +501,9 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
     }
     const body = parseMoneyInput(bodyStr);
     const needsRate = kind === 'annuity' || kind === 'diff';
+    const needsTerm = needsRate || kind === 'manual';
     const ratePct = needsRate ? parseFloat(rateStr.replace(/\s/g, '').replace(',', '.')) : null;
-    const term = needsRate ? parseInt(termStr, 10) : null;
+    const term = needsTerm ? parseInt(termStr, 10) : null;
     const manualRows = rows.map(r => ({ date: r.date, amt: parseMoneyInput(r.amt) }));
     saveCredit({
       id: data.id || null, bank, name, cur, acc: curAcc, cat: curCat, amount, body,
@@ -523,7 +539,9 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
       <label className="fl">График платежей</label>
       <Seg opts={[['annuity', 'Аннуитет'], ['diff', 'Диффер.'], ['manual', 'Свой'], ['none', 'Без графика']]} val={kind} on={v => setKind(v as CreditScheduleKind)} />
       {kind === 'manual' ? <>
-        <label className="fl">Платежи графика: дата и сумма</label>
+        <label className="fl">{existing ? 'Осталось платежей, мес.' : 'Срок, месяцев'}</label>
+        <input className="inp" type="number" min={1} max={360} value={termStr} onChange={e => setTermStr(e.target.value)} />
+        <label className="fl">Изменения платежа: дата и сумма</label>
         {rows.map((r, i) => (
           <div className="row" key={i} style={{ marginBottom: 6, gap: 6 }}>
             <input className="inp" type="date" style={{ flex: 1, minWidth: 0, borderColor: r.date && r.date < TODAY ? '#F59E0B' : undefined }} value={r.date} onChange={e => updRow(i, { date: e.target.value })} />
@@ -531,8 +549,9 @@ function CreditFormSheet({ S, data }: { S: State; data: any }) {
             <button className="icobtn" title="Убрать" onClick={() => removeRow(i)}>✕</button>
           </div>
         ))}
-        <button className="btn sec sm" onClick={addRow}>+ Платёж</button>
-        <div className="xs mut" style={{ marginTop: 6 }}>Суммы — полные платежи (тело + проценты). Неравномерные, ступенчатые и грейс-платежи задаются строками.</div>
+        <button className="btn sec sm" onClick={addRow}>+ Изменение суммы</button>
+        <div className="xs mut" style={{ marginTop: 6 }}>Первая строка — первый платёж. Следующие — только когда сумма меняется; между ними сумма повторяется каждый месяц до конца срока.</div>
+        <div className="xs mut" style={{ marginTop: 4 }}>Дата изменения — в то же число месяца, что и первый платёж (29–31 в коротком месяце сдвигаются к концу месяца). Суммы — полные платежи (тело + проценты).</div>
         <div className="xs mut" style={{ marginTop: 4 }}>Ставка для своего графика рассчитывается по датам как XIRR (расчётная, не договорная).</div>
         {rows.some(r => r.date && r.date < TODAY) && <div className="xs" style={{ marginTop: 6, color: '#B45309' }}>В графике есть просроченный платёж. Если не менять график, он сохранится как есть; при изменении графика перенеси его дату на сегодня или позже.</div>}
       </> : kind === 'none' ? <>

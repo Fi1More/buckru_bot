@@ -71,6 +71,97 @@ export interface ManualScheduleRow {
   amt: number;
 }
 
+/**
+ * Индекс месяца на ежемесячной сетке от anchor (0..term-1), либо null.
+ * Даты сетки считаются с тем же клампом 29–31, что и у аннуитета.
+ */
+export function manualMonthIndex(anchor: string, date: string, term: number): number | null {
+  if (!isValidIsoDate(anchor) || !isValidIsoDate(date)) return null;
+  if (!Number.isSafeInteger(term) || term < 1 || term > 360) return null;
+  for (let k = 0; k < term; k++) {
+    if (addMonthsClamped(anchor, k) === date) return k;
+  }
+  return null;
+}
+
+/** Оставляет только точки смены суммы: первая строка + строки, где сумма отличается от предыдущей. */
+export function compressManualRows(rows: ManualScheduleRow[]): ManualScheduleRow[] {
+  const sorted = rows
+    .map((r, idx) => ({ r, idx }))
+    .sort((a, b) => (a.r.date < b.r.date ? -1 : a.r.date > b.r.date ? 1 : a.idx - b.idx))
+    .map(x => ({ date: x.r.date, amt: x.r.amt }));
+  const out: ManualScheduleRow[] = [];
+  for (const r of sorted) {
+    if (!out.length || out[out.length - 1].amt !== r.amt) out.push({ date: r.date, amt: r.amt });
+  }
+  return out;
+}
+
+/**
+ * Даты term оставшихся ежемесячных платежей от anchor начиная с месяца startMonth.
+ * Даты из skipDates (оплаченные, включая досрочный будущий платёж) пропускаются
+ * без расхода счётчика платежей — как в buildAnnuity/buildDifferentiated.
+ */
+export function manualDueDates(
+  anchor: string,
+  startMonth: number,
+  term: number,
+  skipDates: string[] = []
+): string[] | null {
+  if (!isValidIsoDate(anchor) || !Number.isSafeInteger(term) || term < 1 || term > 360) return null;
+  if (!Number.isSafeInteger(startMonth) || startMonth < 0 || startMonth >= 360) return null;
+  const skip = new Set(Array.isArray(skipDates) ? skipDates : []);
+  const out: string[] = [];
+  for (let k = startMonth; k < 360 && out.length < term; k++) {
+    const d = addMonthsClamped(anchor, k);
+    if (!isValidIsoDate(d)) return null;
+    if (skip.has(d)) continue;
+    out.push(d);
+  }
+  return out.length === term ? out : null;
+}
+
+/**
+ * Разворачивает точки смены суммы в term ежемесячных платежей от anchor.
+ * changes[0].date — первый платёж; остальные даты должны быть среди dueDates
+ * (сетка anchor с пропуском оплаченных) и идти строго по возрастанию.
+ */
+export function expandManualChanges(
+  anchor: string,
+  term: number,
+  changes: ManualScheduleRow[],
+  startMonth = 0,
+  skipDates: string[] = []
+): ManualScheduleRow[] | null {
+  if (!Array.isArray(changes) || !changes.length || changes.length > term) return null;
+  for (const r of changes) {
+    if (!r || !isValidIsoDate(r.date) || !Number.isSafeInteger(r.amt) || r.amt <= 0) return null;
+  }
+  const due = manualDueDates(anchor, startMonth, term, skipDates);
+  if (!due || changes[0].date !== due[0]) return null;
+  const pos = new Map<string, number>();
+  due.forEach((d, i) => pos.set(d, i));
+  let prev = -1;
+  const points: { pos: number; amt: number }[] = [];
+  for (const r of changes) {
+    const p = pos.get(r.date);
+    if (p === undefined || p <= prev) return null;
+    prev = p;
+    points.push({ pos: p, amt: r.amt });
+  }
+  const out: ManualScheduleRow[] = [];
+  let ch = 0;
+  let amt = points[0].amt;
+  for (let i = 0; i < term; i++) {
+    if (ch + 1 < points.length && points[ch + 1].pos === i) {
+      ch++;
+      amt = points[ch].amt;
+    }
+    out.push({ date: due[i], amt });
+  }
+  return out;
+}
+
 export interface BuiltSchedule {
   payments: CreditPayment[];
   /** Годовая ставка в процентах: договорная для annuity/diff, расчётная XIRR для manual. */
