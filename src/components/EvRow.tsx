@@ -59,8 +59,8 @@ function normName(s: string): string {
   return s.trim().toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]/g, '');
 }
 
-function RowContent({ S, e, withBtn, seriesLabel, showDate = true }: {
-  S: State; e: EventItem; withBtn?: boolean; seriesLabel?: string | null; showDate?: boolean;
+function RowContent({ S, e, withBtn, seriesLabel, showDate = true, metaPrefix }: {
+  S: State; e: EventItem; withBtn?: boolean; seriesLabel?: string | null; showDate?: boolean; metaPrefix?: string;
 }) {
   const c = cat(S, e.cat), out = isOut(e), trf = e.kind === 'trf';
   const amt = (trf ? '' : out ? '−' : '+') + money(e.amt, e.cur, S.settings.privacy).replace('−', '');
@@ -75,6 +75,7 @@ function RowContent({ S, e, withBtn, seriesLabel, showDate = true }: {
   }
   const statusNode = statusPillNode(e, showDate);
   const metaParts: string[] = [];
+  if (metaPrefix) metaParts.push(metaPrefix);
   if (cr) metaParts.push('кредит');
   if (showAcc) metaParts.push(accName);
   if (seriesLabel) metaParts.push(compactSeries(seriesLabel));
@@ -107,9 +108,9 @@ interface DragState {
   axis: 'x' | 'y' | null;
 }
 
-function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, swipeKey, onDelete }: {
+function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, swipeKey, onDelete }: {
   S: State; e: EventItem; withBtn?: boolean; onOpen?: (id: string) => void;
-  seriesLabel?: string | null; showDate?: boolean; swipeKey: string; onDelete: () => void;
+  seriesLabel?: string | null; showDate?: boolean; metaPrefix?: string; swipeKey: string; onDelete: () => void;
 }) {
   const [offset, setOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -274,23 +275,23 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, swipeKey, onDe
           onLostPointerCapture={onLostPointerCapture}
           onClick={onRowClick}
         >
-          <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} />
+          <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} metaPrefix={metaPrefix} />
         </div>
       </div>
     </div>
   );
 }
 
-export default function EvRow({ S, e, withBtn, onOpen, seriesLabel, showDate = true, swipeKey, onDelete }: {
+export default function EvRow({ S, e, withBtn, onOpen, seriesLabel, showDate = true, metaPrefix, swipeKey, onDelete }: {
   S: State; e: EventItem; withBtn?: boolean; onOpen?: (id: string) => void;
-  seriesLabel?: string | null; showDate?: boolean; swipeKey?: string; onDelete?: () => void;
+  seriesLabel?: string | null; showDate?: boolean; metaPrefix?: string; swipeKey?: string; onDelete?: () => void;
 }) {
   if (swipeKey && onDelete) {
-    return <SwipeRow S={S} e={e} withBtn={withBtn} onOpen={onOpen} seriesLabel={seriesLabel} showDate={showDate} swipeKey={swipeKey} onDelete={onDelete} />;
+    return <SwipeRow S={S} e={e} withBtn={withBtn} onOpen={onOpen} seriesLabel={seriesLabel} showDate={showDate} metaPrefix={metaPrefix} swipeKey={swipeKey} onDelete={onDelete} />;
   }
   return (
     <div className="payrow" onClick={() => onOpen?.(e.id)}>
-      <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} />
+      <RowContent S={S} e={e} withBtn={withBtn} seriesLabel={seriesLabel} showDate={showDate} metaPrefix={metaPrefix} />
     </div>
   );
 }

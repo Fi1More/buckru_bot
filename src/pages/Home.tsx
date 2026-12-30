@@ -1,6 +1,6 @@
 import React from 'react';
 import { useStore, pushSheet, setTab, loadDemo } from '../store';
-import { monthStats, project, liquid, goalsSum, conv, toBase, TODAY, MON, NOWM, NOWY, pISO, MONS, creditsBodyByCur, creditsRemainingByCur } from '../lib/finance';
+import { monthStats, project, liquid, goalsSum, conv, toBase, MON, NOWM, NOWY, pISO, MONS, creditsBodyByCur, creditsRemainingByCur } from '../lib/finance';
 import { money, short, shortTotals } from '../lib/money';
 import Mascot from '../components/Mascot';
 import { ForecastChart } from '../components/ForecastChart';
@@ -65,7 +65,8 @@ export default function Home() {
   const buf = S.settings.buffer, base = S.settings.base;
   const gapNow = pr.minVal < 0 || pr.minVal < buf;
   const mood = pr.minVal < 0 ? 'broke' : (buf > 0 && pr.minVal < buf) ? 'worried' : 'happy';
-  const upcoming = S.events.filter(e => e.status === 'pending' && e.date >= TODAY && ['pay','exp'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : 1).slice(0, 5);
+  // Просроченные pending-платежи важнее будущих: показываем их первыми (дата меньше TODAY).
+  const upcoming = S.events.filter(e => e.status === 'pending' && ['pay','exp'].includes(e.kind)).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).slice(0, 5);
   const goals = S.accounts.filter(a => a.type === 'goal' && !a.arch);
   const creditBodyTotals = creditsBodyByCur(S);
   const creditRemTotals = creditsRemainingByCur(S);

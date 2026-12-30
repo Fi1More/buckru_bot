@@ -99,6 +99,8 @@ export default function Payments() {
   const f = S.ui.filter;
   const q = S.ui.q.trim().toLowerCase();
   const listMode = S.settings.view === 'list';
+  // При сортировке по сумме даты в списке не группируются — показываем дату в мете строки.
+  const amtSort = S.ui.sort === 'amt';
   const chips: [string, string][] = [['all','Все'],['pay','Платежи'],['inc','Доходы'],['over','Просрочка'],['paid','Оплачено']];
   let rows: PaymentListRow[];
   if (listMode) {
@@ -158,8 +160,9 @@ export default function Payments() {
         {!rows.length && <div className="empty"><i>🕳️</i>Пусто. Как холодильник перед зарплатой.</div>}
         {rows.map(it => {
           const e = it.e;
-          const head = e.date !== lastD; lastD = e.date;
+          const head = !amtSort && e.date !== lastD; lastD = e.date;
           const d = pISO(e.date);
+          const dateMeta = amtSort ? d.getDate() + ' ' + MONS[d.getMonth()] + (d.getFullYear() !== NOWY ? ' ' + d.getFullYear() : '') : undefined;
           const canSwipe = listMode && it.canDelete;
           return (
             <React.Fragment key={it.key}>
@@ -169,6 +172,7 @@ export default function Payments() {
                 e={e}
                 withBtn
                 showDate={false}
+                metaPrefix={dateMeta}
                 seriesLabel={listMode ? it.seriesLabel : undefined}
                 swipeKey={canSwipe ? it.key : undefined}
                 onDelete={canSwipe ? () => { if (it.schId !== null) delSeries(it.schId); else delEvent(e.id); } : undefined}
