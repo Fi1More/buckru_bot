@@ -19,14 +19,26 @@ export function StatusPill({ e, showDate = true }: { e: EventItem; showDate?: bo
 }
 
 const SWIPE_W = 90;
-const SWIPE_EPS = 6;
+const SWIPE_SLOP = 8;        // порог начала жеста, px
+const SWIPE_VEL = 0.4;       // px/ms — быстрый флик
+const SWIPE_FLICK_MIN = 24;  // минимальный сдвиг для флика, px
+const SWIPE_CLICK_GUARD = 350; // ms — подавление клика после свайпа
 
 let currentSwipe: string | null = null;
+let currentSwipeScrollTop = 0;
 const swipeListeners = new Set<(id: string | null) => void>();
 let swipeGlobalsBound = false;
 
+function scrollContainer(): HTMLElement | null {
+  return typeof document !== 'undefined' ? document.getElementById('main') : null;
+}
+
 function setCurrentSwipe(id: string | null) {
   if (currentSwipe === id) return;
+  if (id !== null) {
+    const sc = scrollContainer();
+    currentSwipeScrollTop = sc ? sc.scrollTop : 0;
+  }
   currentSwipe = id;
   swipeListeners.forEach(fn => fn(currentSwipe));
 }
@@ -41,9 +53,13 @@ function bindSwipeGlobals() {
     const row = target && typeof target.closest === 'function' ? target.closest('[data-swipe-key]') : null;
     if (!row || row.getAttribute('data-swipe-key') !== currentSwipe) setCurrentSwipe(null);
   }, true);
-  // Любой вертикальный скролл списка закрывает открытую строку.
-  window.addEventListener('scroll', () => {
-    if (currentSwipe) setCurrentSwipe(null);
+  // Реальный вертикальный скролл списка закрывает открытую строку; bounce и
+  // остаточные scroll-события без сдвига main#main строку не трогают.
+  window.addEventListener('scroll', (ev) => {
+    if (!currentSwipe) return;
+    const sc = scrollContainer();
+    if (sc && ev.target === sc && Math.abs(sc.scrollTop - currentSwipeScrollTop) <= 1) return;
+    setCurrentSwipe(null);
   }, true);
 }
 
@@ -106,6 +122,10 @@ interface DragState {
   startY: number;
   startOffset: number;
   axis: 'x' | 'y' | null;
+  lastX: number;
+  lastT: number;
+  lastDx: number;
+  vx: number;
 }
 
 function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, swipeKey, onDelete }: {
@@ -155,8 +175,13 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
     releaseCapture(e.currentTarget, e.pointerId);
     if (d.axis === 'x') {
       const wasOpen = d.startOffset < 0;
-      const shouldOpen = !canceled && offsetRef.current <= -SWIPE_W / 2;
-      suppressClickUntil.current = Date.now() + 350;
+      // Короткий быстрый флик засчитываем как свайп даже до половины ширины.
+      const idle = performance.now() - d.lastT > 100;
+      const vx = canceled || idle ? 0 : d.vx;
+      const flickLeft = vx <= -SWIPE_VEL && d.lastDx <= -SWIPE_FLICK_MIN;
+      const flickRight = vx >= SWIPE_VEL && d.lastDx >= SWIPE_FLICK_MIN;
+      const shouldOpen = !canceled && !flickRight && (flickLeft || offsetRef.current <= -SWIPE_W / 2);
+      suppressClickUntil.current = Date.now() + SWIPE_CLICK_GUARD;
       setDragging(false);
       if (shouldOpen) {
         openRef.current = true;
@@ -168,22 +193,33 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
         setOff(0);
         if (currentSwipe === swipeKey) setCurrentSwipe(null);
       }
-    } else {
+    } else if (canceled || d.axis === 'y') {
       // Вертикальный скролл или отмена жеста: закрываем открытую строку, скролл не перехватываем.
-      if (canceled || d.axis === 'y') {
-        suppressClickUntil.current = Date.now() + 350;
-        if (openRef.current) {
-          openRef.current = false;
-          setDragging(false);
-          setOff(0);
-          if (currentSwipe === swipeKey) setCurrentSwipe(null);
-        }
+      suppressClickUntil.current = Date.now() + SWIPE_CLICK_GUARD;
+      if (openRef.current) {
+        openRef.current = false;
+        setDragging(false);
+        setOff(0);
+        if (currentSwipe === swipeKey) setCurrentSwipe(null);
       }
     }
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!e.isPrimary) return;
+    // Прошлый жест мог потерять pointerup/pointercancel (потеря фокуса,
+    // уход указателя за пределы WebView) — сбрасываем хвост, иначе строка
+    // перестанет свайпаться до перемонтирования.
+    const stale = dragRef.current;
+    if (stale) {
+      releaseCapture(e.currentTarget, stale.pointerId);
+      dragRef.current = null;
+      openRef.current = false;
+      setDragging(false);
+      setOff(0);
+      if (currentSwipe === swipeKey) setCurrentSwipe(null);
+    }
     const target = e.target as Element | null;
     if (target && typeof target.closest === 'function' && target.closest('button')) return;
     suppressClickUntil.current = 0;
@@ -193,7 +229,22 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
       startY: e.clientY,
       startOffset: openRef.current ? -SWIPE_W : offsetRef.current,
       axis: null,
+      lastX: e.clientX,
+      lastT: performance.now(),
+      lastDx: 0,
+      vx: 0,
     };
+    // Мышь/перо захватываем сразу, чтобы pointerup не потерялся за пределами строки.
+    // У touch уже есть неявный захват на элементе под пальцем, события всплывают
+    // до строки; лишний setPointerCapture не нужен (и именно он раньше ронял жест:
+    // перенос захвата с ребёнка на строку рассылал всплывающий lostpointercapture).
+    if (e.pointerType !== 'touch') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch (err) {
+        console.info('[buckru swipe] setPointerCapture:', err);
+      }
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -202,7 +253,7 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
     const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
     if (d.axis === null) {
-      if (Math.abs(dx) < SWIPE_EPS && Math.abs(dy) < SWIPE_EPS) return;
+      if (Math.abs(dx) < SWIPE_SLOP && Math.abs(dy) < SWIPE_SLOP) return;
       if (Math.abs(dy) > Math.abs(dx)) {
         // Вертикальный жест: отменяем свайп, список скроллится нативно.
         d.axis = 'y';
@@ -216,14 +267,15 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
       }
       d.axis = 'x';
       setDragging(true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch (err) {
-        console.info('[buckru swipe] setPointerCapture:', err);
-      }
     }
     if (d.axis !== 'x') return;
     if (currentSwipe && currentSwipe !== swipeKey) setCurrentSwipe(null);
+    const now = performance.now();
+    const dt = now - d.lastT;
+    if (dt > 0) d.vx = (e.clientX - d.lastX) / dt;
+    d.lastX = e.clientX;
+    d.lastT = now;
+    d.lastDx = dx;
     const next = Math.max(-SWIPE_W, Math.min(0, d.startOffset + dx));
     setOff(next);
     if (next < 0 && e.cancelable) e.preventDefault();
@@ -232,6 +284,9 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => finishDrag(e, false);
   const onPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => finishDrag(e, true);
   const onLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    // lostpointercapture всплывает: при переносе неявного захвата с дочернего
+    // узла на строку событие прилетает от ребёнка — это не потеря жеста.
+    if (e.target !== e.currentTarget) return;
     if (dragRef.current?.pointerId === e.pointerId) finishDrag(e, true);
   };
 
@@ -241,7 +296,15 @@ function SwipeRow({ S, e, withBtn, onOpen, seriesLabel, showDate, metaPrefix, sw
       ev.stopPropagation();
       return;
     }
-    if (currentSwipe === swipeKey) setCurrentSwipe(null);
+    // Тап по открытой строке закрывает свайп, не открывая шторку.
+    if (openRef.current || currentSwipe === swipeKey) {
+      openRef.current = false;
+      dragRef.current = null;
+      setDragging(false);
+      setOff(0);
+      if (currentSwipe === swipeKey) setCurrentSwipe(null);
+      return;
+    }
     onOpen?.(e.id);
   };
 

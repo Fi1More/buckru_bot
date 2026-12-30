@@ -133,7 +133,8 @@ input[type=time]{border:1.5px solid var(--line);border-radius:10px;padding:7px 9
 .swipe-wrap{position:relative;overflow:hidden;touch-action:pan-y}
 .swipe-del{position:absolute;top:0;right:0;bottom:0;width:90px;border:0;border-radius:12px;background:var(--red);color:#fff;font-family:inherit;font-weight:900;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:0;pointer-events:none}
 .swipe-del.open{pointer-events:auto}
-.swipe-content{position:relative;z-index:1;background:var(--surf);touch-action:pan-y;transition:transform 220ms cubic-bezier(.22,.61,.36,1);will-change:transform}
+.swipe-content{position:relative;z-index:1;background:var(--surf);touch-action:pan-y;transition:transform 220ms cubic-bezier(.22,.61,.36,1);will-change:transform;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .swipe-content.dragging{transition:none}
+.swipe-content.dragging > .payrow{cursor:grabbing}
 .swipe-content > .payrow{border-bottom:1px dashed var(--line);user-select:none;-webkit-user-select:none;touch-action:pan-y}
 .swipe-wrap:last-child .payrow{border-bottom:0}
