@@ -9,6 +9,13 @@ const TG_ROW_H = 32;        // высота ряда пилюль, когда en
 const IOS_OVERLAY_TOP = 84; // низ ряда пилюль на iOS (notch / island), когда SDK молчит
 const ANDROID_OVERLAY_TOP = 64;
 
+// Telegram Web A/K (и старый platform='web') может открыть мини-приложение сразу
+// в fullscreen (Fullscreen mode в @BotFather или mode=fullscreen в ссылке).
+// expand() в веб-клиентах игнорируется, поэтому выходим из fullscreen штатным
+// методом Bot API 8.0+ (web_app_exit_fullscreen).
+const WEB_PLATFORMS = new Set(['weba', 'webk', 'web']);
+const isTelegramWeb = (platform?: string) => WEB_PLATFORMS.has(String(platform || '').toLowerCase());
+
 function envInset(name: string): number {
   const probe = document.createElement('div');
   probe.style.cssText =
@@ -23,6 +30,22 @@ export function initTelegramViewport(): () => void {
   const wa = (window as any)?.Telegram?.WebApp ?? null;
   const root = document.documentElement;
   const timers: number[] = [];
+
+  // Выходим из fullscreen на вебе только при открытии (первые 3 c), чтобы
+  // не мешать пользователю развернуть окно вручную позже.
+  let autoExitWebFullscreen = isTelegramWeb(wa?.platform);
+  const exitWebFullscreen = () => {
+    if (!autoExitWebFullscreen || !wa || !wa.isFullscreen) return;
+    try {
+      if (typeof wa.isVersionAtLeast === 'function' && !wa.isVersionAtLeast('8.0')) {
+        autoExitWebFullscreen = false;
+        return;
+      }
+      wa.exitFullscreen?.();
+    } catch {
+      autoExitWebFullscreen = false;
+    }
+  };
 
   const apply = () => {
     const safe: Insets = wa?.safeAreaInsets ?? ZERO;
@@ -57,6 +80,8 @@ export function initTelegramViewport(): () => void {
 
     const h = wa?.viewportStableHeight;
     if (h) root.style.setProperty('--tg-viewport-height', `${h}px`);
+
+    exitWebFullscreen();
   };
 
   if (wa) {
@@ -77,6 +102,7 @@ export function initTelegramViewport(): () => void {
 
   apply();
   [150, 500, 1200].forEach(t => timers.push(window.setTimeout(apply, t)));
+  timers.push(window.setTimeout(() => { autoExitWebFullscreen = false; }, 3000));
 
   const onResize = () => apply();
   window.addEventListener('resize', onResize);
