@@ -13,7 +13,7 @@ function StartHome({ S }: { S: ReturnType<typeof useStore> }) {
       <h1 className="pg fu">{MON[NOWM][0].toUpperCase() + MON[NOWM].slice(1)} {NOWY}<small>доживу до зарплаты — научно</small></h1>
       <div className="hero fu" style={anim(1)}>
         <div className="lbl">Добро пожаловать в Buckru</div>
-        <div className="val" style={{ fontSize: 26 }}>Начнём с одного счёта</div>
+        <div className="val" style={{ fontSize: 'clamp(18px, 5.6vw, 24px)' }}>Начнём с одного счёта</div>
         <div className="sub">Добавь карту, наличные или копилку — остальное посчитаем сами.</div>
         <div className="masc"><Mascot mood="happy" size={74} /></div>
       </div>

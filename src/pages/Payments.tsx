@@ -98,6 +98,7 @@ export default function Payments() {
   );
   const f = S.ui.filter;
   const q = S.ui.q.trim().toLowerCase();
+  const hasActiveFilter = f !== 'all' || q !== '';
   const listMode = S.settings.view === 'list';
   // При сортировке по сумме даты в списке не группируются — показываем дату в мете строки.
   const amtSort = S.ui.sort === 'amt';
@@ -150,14 +151,22 @@ export default function Payments() {
         </div>
       )}
       <div className="search fu">🔍<input maxLength={200} placeholder="Поиск по названию…" value={S.ui.q} onChange={e => setUi({ q: e.target.value })} /></div>
-      <div className="chips fu">
-        {chips.map(c => <button key={c[0]} className={'chip' + (f === c[0] ? ' on' : '')} onClick={() => setUi({ filter: c[0] })}>{c[1]}</button>)}
-        <select className="sel" style={{ width: 'auto', padding: '6px 8px', fontSize: 12 }} value={S.ui.sort} onChange={e => setUi({ sort: e.target.value })}>
+      <div className="chipsrow fu">
+        <div className="chips">
+          {chips.map(c => <button key={c[0]} className={'chip' + (f === c[0] ? ' on' : '')} onClick={() => setUi({ filter: c[0] })}>{c[1]}</button>)}
+        </div>
+        <select className="sel" value={S.ui.sort} onChange={e => setUi({ sort: e.target.value })}>
           <option value="date">дата ↑</option><option value="dateD">дата ↓</option><option value="amt">сумма ↓</option>
         </select>
       </div>
       <div className="card fu">
-        {!rows.length && <div className="empty"><i>🕳️</i>Пусто. Как холодильник перед зарплатой.</div>}
+        {!rows.length && <div className="empty">
+          <i>🕳️</i>
+          {hasActiveFilter ? <>
+            Ничего не найдено по фильтру или поиску.
+            <div><button type="button" className="btn sec sm" style={{ display: 'inline-flex', width: 'auto', marginTop: 10 }} onClick={() => setUi({ filter: 'all', q: '' })}>Сбросить фильтры</button></div>
+          </> : 'Пусто. Как холодильник перед зарплатой.'}
+        </div>}
         {rows.map(it => {
           const e = it.e;
           const head = !amtSort && e.date !== lastD; lastD = e.date;

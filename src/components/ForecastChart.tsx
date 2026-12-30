@@ -64,7 +64,7 @@ export function DonutChart({ parts, privacy, cur = 'BYN' }: { parts: { name: str
   const total = parts.reduce((s, p) => s + p.v, 0) || 1, r = 52, C = 2 * Math.PI * r; let off = 0;
   return (
     <svg viewBox="0 0 140 140" style={{ width: 132, height: 132, flex: 'none' }}>
-      {parts.map(p => { const f = p.v / total; const el = <circle key={p.name} r={r} cx="70" cy="70" fill="none" stroke={p.color} strokeWidth="17" strokeDasharray={`${(f * C).toFixed(2)} ${C.toFixed(2)}`} strokeDashoffset={(-off * C).toFixed(2)} transform="rotate(-90 70 70)" />; off += f; return el; })}
+      {parts.map((p, i) => { const f = p.v / total; const el = <circle key={p.name + ':' + i} r={r} cx="70" cy="70" fill="none" stroke={p.color} strokeWidth="17" strokeDasharray={`${(f * C).toFixed(2)} ${C.toFixed(2)}`} strokeDashoffset={(-off * C).toFixed(2)} transform="rotate(-90 70 70)" />; off += f; return el; })}
       <circle r="34" cx="70" cy="70" fill="#fff" />
       <text x="70" y="66" textAnchor="middle" fontSize="13" fontWeight="900" fill="#1B1430">{short(total, cur, privacy)}</text>
       <text x="70" y="82" textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#8B87A0">в месяц</text>
